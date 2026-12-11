@@ -1,0 +1,5 @@
+/target/
+/.local/
+/.memka/
+.DS_Store
+__pycache__/

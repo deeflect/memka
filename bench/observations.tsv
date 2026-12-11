@@ -1,0 +1,20 @@
+The invoice preview showed two fees	Retrying a charge created a second receipt	The idempotency report is missing a merchant field
+Archive rotation slipped by one day	The cold backup passed the restore drill	Envelope key ownership is still under review
+Shared ingress is near its limit	Noisy tenants drained their token buckets	The rate chart spikes during short bursts
+The pilot deployment reached its first cohort	Fleet upgrades stalled while staging the new binary	Rollout logs are missing for two hosts
+Failed delivery counts grew after a retry storm	Jitter reduced contention in the mail queue	The scheduled delay exceeded the sender timeout
+Request journeys cross three services	The trace sampler missed the slow ingress hop	Fanout inflated the number of spans
+Slow requests clustered in one histogram bin	Percentile estimates move when the sample shrinks	The tail response dashboard dropped yesterday's traffic
+The standby missed its last heartbeat	Backup promotion took longer than expected	Failover drills exposed a leader checkpoint delay
+The migration left several rows empty	Live database traffic delayed the column scan	The new layout accepts a nullable field
+Old records remained after the expiry sweep	The deletion ticket includes customer attachments	Retention windows differ for exported data
+The viewport paint pass exceeded its frame budget	Redrawing tiles was expensive during scrolling	Adjacent squares appeared stale at high zoom
+Voiceover peaks exceeded the mixing headroom	The clipping report singled out narration	The soundtrack review flagged a loud transition
+One active session survived a password reset	Credential rotation reached only two regions	The logout audit still shows an old device
+The symbol finder dropped an uppercase acronym	A compound identifier spans three token boundaries	Indexing time rose with a long generated name
+A stale writer kept the old lease	Fencing checks rejected a delayed commit	Epoch ordering differed between storage replicas
+Regional routing improved propagation delay	The nearby endpoint closed a slow connection	The distance estimate missed an extra roundtrip
+The phone woke up for a single timer	Energy use rose with background polling	Idle handsets showed longer wakeups
+One form lost unsent input after a crash	The local draft recovered on another visit	Browser persistence failed in private mode
+Build outputs differed across two runners	Compiler drift changed the artifact digest	The reproducibility report needs a clean toolchain
+The timezone picker dropped the original offset	A meeting moved after a daylight transition	UTC conversion failed on an imported appointment

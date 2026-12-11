@@ -1,0 +1,44 @@
+{
+  "memka": {
+    "cold_index_ms": 193.631459,
+    "index_bytes": 9733215,
+    "notes": 601,
+    "observations": 2172,
+    "projects_inferred_notes": 599,
+    "queries": [
+      "Relay Bot",
+      "Bramble power markets",
+      "Vesper design canvas",
+      "Foundry Lab animation",
+      "Harbor project workflow"
+    ],
+    "resolved_edges": 292,
+    "resolved_wikilink_edges": 292,
+    "timed_samples": 155,
+    "warm_hint_p50_ms": 0.183917,
+    "warm_search_p50_ms": 0.11441599999999999,
+    "tools_list_bytes": 2582,
+    "warm_mcp_search_p50_ms": 2.022584,
+    "mcp_samples": 25,
+    "cli_hint_p50_ms": 17.008417,
+    "resident_hint_roundtrip_p50_ms": 0.221791,
+    "binary_bytes": 3484288
+  },
+  "basic_memory_local": {
+    "tools_list_bytes": 40527,
+    "warm_mcp_search_p50_ms": 56.941208,
+    "mcp_samples": 25,
+    "notes": 601,
+    "observations": 2172,
+    "resolved_edges": 291,
+    "cold_reindex_cli_ms": 121686.287875,
+    "projects_inferred_notes": 0,
+    "db_and_wal_bytes": 38928384,
+    "installation_file_bytes": 408945427
+  },
+  "basic_memory_supplied": {
+    "tools_list_bytes": 26362,
+    "installation_mb": 514,
+    "db_and_wal_mb": 36
+  }
+}

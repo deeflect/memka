@@ -1,0 +1,51 @@
+[package]
+name = "memka"
+version = "0.3.0"
+edition = "2024"
+rust-version = "1.89"
+default-run = "memka"
+description = "Local Markdown memory for coding agents — 3.4 MiB Rust binary, 0.146 ms 512-bit POPCNT search, 5 MCP tools, zero GPUs."
+license = "Apache-2.0"
+homepage = "https://memka.dev"
+repository = "https://github.com/deeflect/memka"
+documentation = "https://memka.dev/docs/"
+readme = "README.md"
+keywords = ["mcp", "markdown", "memory", "search", "ai-agents"]
+categories = ["command-line-utilities", "text-processing"]
+
+[dependencies]
+serde_yaml = "0.9"
+sha2 = "0.10"
+tempfile = "3"
+urlencoding = "2"
+bincode = "1.3"
+chrono = { version = "0.4", default-features = false, features = ["std"] }
+rust-stemmers = "1.2.0"
+rustc-hash = "2.1"
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+
+[target.'cfg(target_os = "linux")'.dependencies]
+rustix = { version = "1", features = ["fs"] }
+
+[[example]]
+name = "measure"
+path = "bench/measure.rs"
+
+[profile.release]
+opt-level = 3
+lto = "thin"
+codegen-units = 1
+strip = true
+
+[[example]]
+name = "bm25"
+path = "bench/bm25.rs"
+
+[[example]]
+name = "grep"
+path = "bench/grep.rs"
+
+[[example]]
+name = "vault"
+path = "bench/vault.rs"

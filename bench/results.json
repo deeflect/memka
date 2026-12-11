@@ -1,0 +1,1699 @@
+{
+  "platform": "Darwin 25.6.0 arm64",
+  "rustc": "rustc 1.100.0 (0ef1bc386 2026-11-09)",
+  "binary_bytes": {
+    "memka": 3484288,
+    "bm25": 3030816,
+    "substring": 731344
+  },
+  "sizes": [
+    {
+      "bm25": {
+        "build_ms": 27.360374999999998,
+        "quality": {
+          "all": {
+            "hits_at_5": 25,
+            "mrr_at_10": 0.34833333333333333,
+            "queries": 60,
+            "recall_at_5": 0.4166666666666667
+          },
+          "concept": {
+            "hits_at_5": 0,
+            "mrr_at_10": -0.0,
+            "queries": 20,
+            "recall_at_5": 0.0
+          },
+          "exact": {
+            "hits_at_5": 20,
+            "mrr_at_10": 0.9199999999999999,
+            "queries": 20,
+            "recall_at_5": 1.0
+          },
+          "graph": {
+            "hits_at_5": 5,
+            "mrr_at_10": 0.125,
+            "queries": 20,
+            "recall_at_5": 0.25
+          }
+        },
+        "query_p50_ms": 0.010417000000000001,
+        "query_p95_ms": 0.038958,
+        "query_ranks": [
+          {
+            "query": 0,
+            "rank": 1
+          },
+          {
+            "query": 1,
+            "rank": 1
+          },
+          {
+            "query": 2,
+            "rank": 1
+          },
+          {
+            "query": 3,
+            "rank": 5
+          },
+          {
+            "query": 4,
+            "rank": 1
+          },
+          {
+            "query": 5,
+            "rank": 1
+          },
+          {
+            "query": 6,
+            "rank": 1
+          },
+          {
+            "query": 7,
+            "rank": 1
+          },
+          {
+            "query": 8,
+            "rank": 1
+          },
+          {
+            "query": 9,
+            "rank": 1
+          },
+          {
+            "query": 10,
+            "rank": 1
+          },
+          {
+            "query": 11,
+            "rank": 1
+          },
+          {
+            "query": 12,
+            "rank": 1
+          },
+          {
+            "query": 13,
+            "rank": 1
+          },
+          {
+            "query": 14,
+            "rank": 5
+          },
+          {
+            "query": 15,
+            "rank": 1
+          },
+          {
+            "query": 16,
+            "rank": 1
+          },
+          {
+            "query": 17,
+            "rank": 1
+          },
+          {
+            "query": 18,
+            "rank": 1
+          },
+          {
+            "query": 19,
+            "rank": 1
+          },
+          {
+            "query": 20,
+            "rank": 0
+          },
+          {
+            "query": 21,
+            "rank": 0
+          },
+          {
+            "query": 22,
+            "rank": 0
+          },
+          {
+            "query": 23,
+            "rank": 0
+          },
+          {
+            "query": 24,
+            "rank": 0
+          },
+          {
+            "query": 25,
+            "rank": 0
+          },
+          {
+            "query": 26,
+            "rank": 0
+          },
+          {
+            "query": 27,
+            "rank": 0
+          },
+          {
+            "query": 28,
+            "rank": 0
+          },
+          {
+            "query": 29,
+            "rank": 0
+          },
+          {
+            "query": 30,
+            "rank": 0
+          },
+          {
+            "query": 31,
+            "rank": 0
+          },
+          {
+            "query": 32,
+            "rank": 0
+          },
+          {
+            "query": 33,
+            "rank": 0
+          },
+          {
+            "query": 34,
+            "rank": 0
+          },
+          {
+            "query": 35,
+            "rank": 0
+          },
+          {
+            "query": 36,
+            "rank": 0
+          },
+          {
+            "query": 37,
+            "rank": 0
+          },
+          {
+            "query": 38,
+            "rank": 0
+          },
+          {
+            "query": 39,
+            "rank": 0
+          },
+          {
+            "query": 40,
+            "rank": 0
+          },
+          {
+            "query": 41,
+            "rank": 0
+          },
+          {
+            "query": 42,
+            "rank": 4
+          },
+          {
+            "query": 43,
+            "rank": 0
+          },
+          {
+            "query": 44,
+            "rank": 0
+          },
+          {
+            "query": 45,
+            "rank": 0
+          },
+          {
+            "query": 46,
+            "rank": 0
+          },
+          {
+            "query": 47,
+            "rank": 0
+          },
+          {
+            "query": 48,
+            "rank": 0
+          },
+          {
+            "query": 49,
+            "rank": 0
+          },
+          {
+            "query": 50,
+            "rank": 4
+          },
+          {
+            "query": 51,
+            "rank": 0
+          },
+          {
+            "query": 52,
+            "rank": 0
+          },
+          {
+            "query": 53,
+            "rank": 1
+          },
+          {
+            "query": 54,
+            "rank": 0
+          },
+          {
+            "query": 55,
+            "rank": 0
+          },
+          {
+            "query": 56,
+            "rank": 2
+          },
+          {
+            "query": 57,
+            "rank": 0
+          },
+          {
+            "query": 58,
+            "rank": 0
+          },
+          {
+            "query": 59,
+            "rank": 2
+          }
+        ]
+      },
+      "memories": 10000,
+      "memka": {
+        "build_ms": 138.364625,
+        "quality": {
+          "all": {
+            "hits_at_5": 55,
+            "mrr_at_10": 0.6823809523809523,
+            "queries": 60,
+            "recall_at_5": 0.9166666666666666
+          },
+          "concept": {
+            "hits_at_5": 17,
+            "mrr_at_10": 0.34380952380952384,
+            "queries": 20,
+            "recall_at_5": 0.85
+          },
+          "exact": {
+            "hits_at_5": 20,
+            "mrr_at_10": 0.8949999999999999,
+            "queries": 20,
+            "recall_at_5": 1.0
+          },
+          "graph": {
+            "hits_at_5": 18,
+            "mrr_at_10": 0.8083333333333333,
+            "queries": 20,
+            "recall_at_5": 0.9
+          }
+        },
+        "query_p50_ms": 0.110333,
+        "query_p95_ms": 0.13262500000000002,
+        "query_ranks": [
+          {
+            "query": 0,
+            "rank": 1
+          },
+          {
+            "query": 1,
+            "rank": 1
+          },
+          {
+            "query": 2,
+            "rank": 1
+          },
+          {
+            "query": 3,
+            "rank": 2
+          },
+          {
+            "query": 4,
+            "rank": 1
+          },
+          {
+            "query": 5,
+            "rank": 1
+          },
+          {
+            "query": 6,
+            "rank": 1
+          },
+          {
+            "query": 7,
+            "rank": 5
+          },
+          {
+            "query": 8,
+            "rank": 1
+          },
+          {
+            "query": 9,
+            "rank": 1
+          },
+          {
+            "query": 10,
+            "rank": 5
+          },
+          {
+            "query": 11,
+            "rank": 1
+          },
+          {
+            "query": 12,
+            "rank": 1
+          },
+          {
+            "query": 13,
+            "rank": 1
+          },
+          {
+            "query": 14,
+            "rank": 1
+          },
+          {
+            "query": 15,
+            "rank": 1
+          },
+          {
+            "query": 16,
+            "rank": 1
+          },
+          {
+            "query": 17,
+            "rank": 1
+          },
+          {
+            "query": 18,
+            "rank": 1
+          },
+          {
+            "query": 19,
+            "rank": 1
+          },
+          {
+            "query": 20,
+            "rank": 3
+          },
+          {
+            "query": 21,
+            "rank": 3
+          },
+          {
+            "query": 22,
+            "rank": 2
+          },
+          {
+            "query": 23,
+            "rank": 3
+          },
+          {
+            "query": 24,
+            "rank": 2
+          },
+          {
+            "query": 25,
+            "rank": 0
+          },
+          {
+            "query": 26,
+            "rank": 5
+          },
+          {
+            "query": 27,
+            "rank": 3
+          },
+          {
+            "query": 28,
+            "rank": 2
+          },
+          {
+            "query": 29,
+            "rank": 2
+          },
+          {
+            "query": 30,
+            "rank": 3
+          },
+          {
+            "query": 31,
+            "rank": 2
+          },
+          {
+            "query": 32,
+            "rank": 5
+          },
+          {
+            "query": 33,
+            "rank": 3
+          },
+          {
+            "query": 34,
+            "rank": 6
+          },
+          {
+            "query": 35,
+            "rank": 2
+          },
+          {
+            "query": 36,
+            "rank": 3
+          },
+          {
+            "query": 37,
+            "rank": 2
+          },
+          {
+            "query": 38,
+            "rank": 3
+          },
+          {
+            "query": 39,
+            "rank": 7
+          },
+          {
+            "query": 40,
+            "rank": 1
+          },
+          {
+            "query": 41,
+            "rank": 0
+          },
+          {
+            "query": 42,
+            "rank": 1
+          },
+          {
+            "query": 43,
+            "rank": 1
+          },
+          {
+            "query": 44,
+            "rank": 1
+          },
+          {
+            "query": 45,
+            "rank": 1
+          },
+          {
+            "query": 46,
+            "rank": 1
+          },
+          {
+            "query": 47,
+            "rank": 1
+          },
+          {
+            "query": 48,
+            "rank": 1
+          },
+          {
+            "query": 49,
+            "rank": 0
+          },
+          {
+            "query": 50,
+            "rank": 1
+          },
+          {
+            "query": 51,
+            "rank": 2
+          },
+          {
+            "query": 52,
+            "rank": 3
+          },
+          {
+            "query": 53,
+            "rank": 1
+          },
+          {
+            "query": 54,
+            "rank": 1
+          },
+          {
+            "query": 55,
+            "rank": 1
+          },
+          {
+            "query": 56,
+            "rank": 3
+          },
+          {
+            "query": 57,
+            "rank": 1
+          },
+          {
+            "query": 58,
+            "rank": 1
+          },
+          {
+            "query": 59,
+            "rank": 1
+          }
+        ],
+        "svd_rank": 24
+      },
+      "queries": 60,
+      "substring": {
+        "build_ms": 4.488041,
+        "quality": {
+          "all": {
+            "hits_at_5": 18,
+            "mrr_at_10": 0.2875,
+            "queries": 60,
+            "recall_at_5": 0.3
+          },
+          "concept": {
+            "hits_at_5": 0,
+            "mrr_at_10": -0.0,
+            "queries": 20,
+            "recall_at_5": 0.0
+          },
+          "exact": {
+            "hits_at_5": 18,
+            "mrr_at_10": 0.8625,
+            "queries": 20,
+            "recall_at_5": 0.9
+          },
+          "graph": {
+            "hits_at_5": 0,
+            "mrr_at_10": -0.0,
+            "queries": 20,
+            "recall_at_5": 0.0
+          }
+        },
+        "query_p50_ms": 0.5375,
+        "query_p95_ms": 0.838166,
+        "query_ranks": [
+          {
+            "query": 0,
+            "rank": 1
+          },
+          {
+            "query": 1,
+            "rank": 1
+          },
+          {
+            "query": 2,
+            "rank": 4
+          },
+          {
+            "query": 3,
+            "rank": 0
+          },
+          {
+            "query": 4,
+            "rank": 1
+          },
+          {
+            "query": 5,
+            "rank": 1
+          },
+          {
+            "query": 6,
+            "rank": 1
+          },
+          {
+            "query": 7,
+            "rank": 1
+          },
+          {
+            "query": 8,
+            "rank": 1
+          },
+          {
+            "query": 9,
+            "rank": 1
+          },
+          {
+            "query": 10,
+            "rank": 1
+          },
+          {
+            "query": 11,
+            "rank": 1
+          },
+          {
+            "query": 12,
+            "rank": 1
+          },
+          {
+            "query": 13,
+            "rank": 1
+          },
+          {
+            "query": 14,
+            "rank": 0
+          },
+          {
+            "query": 15,
+            "rank": 1
+          },
+          {
+            "query": 16,
+            "rank": 1
+          },
+          {
+            "query": 17,
+            "rank": 1
+          },
+          {
+            "query": 18,
+            "rank": 1
+          },
+          {
+            "query": 19,
+            "rank": 1
+          },
+          {
+            "query": 20,
+            "rank": 0
+          },
+          {
+            "query": 21,
+            "rank": 0
+          },
+          {
+            "query": 22,
+            "rank": 0
+          },
+          {
+            "query": 23,
+            "rank": 0
+          },
+          {
+            "query": 24,
+            "rank": 0
+          },
+          {
+            "query": 25,
+            "rank": 0
+          },
+          {
+            "query": 26,
+            "rank": 0
+          },
+          {
+            "query": 27,
+            "rank": 0
+          },
+          {
+            "query": 28,
+            "rank": 0
+          },
+          {
+            "query": 29,
+            "rank": 0
+          },
+          {
+            "query": 30,
+            "rank": 0
+          },
+          {
+            "query": 31,
+            "rank": 0
+          },
+          {
+            "query": 32,
+            "rank": 0
+          },
+          {
+            "query": 33,
+            "rank": 0
+          },
+          {
+            "query": 34,
+            "rank": 0
+          },
+          {
+            "query": 35,
+            "rank": 0
+          },
+          {
+            "query": 36,
+            "rank": 0
+          },
+          {
+            "query": 37,
+            "rank": 0
+          },
+          {
+            "query": 38,
+            "rank": 0
+          },
+          {
+            "query": 39,
+            "rank": 0
+          },
+          {
+            "query": 40,
+            "rank": 0
+          },
+          {
+            "query": 41,
+            "rank": 0
+          },
+          {
+            "query": 42,
+            "rank": 0
+          },
+          {
+            "query": 43,
+            "rank": 0
+          },
+          {
+            "query": 44,
+            "rank": 0
+          },
+          {
+            "query": 45,
+            "rank": 0
+          },
+          {
+            "query": 46,
+            "rank": 0
+          },
+          {
+            "query": 47,
+            "rank": 0
+          },
+          {
+            "query": 48,
+            "rank": 0
+          },
+          {
+            "query": 49,
+            "rank": 0
+          },
+          {
+            "query": 50,
+            "rank": 0
+          },
+          {
+            "query": 51,
+            "rank": 0
+          },
+          {
+            "query": 52,
+            "rank": 0
+          },
+          {
+            "query": 53,
+            "rank": 0
+          },
+          {
+            "query": 54,
+            "rank": 0
+          },
+          {
+            "query": 55,
+            "rank": 0
+          },
+          {
+            "query": 56,
+            "rank": 0
+          },
+          {
+            "query": 57,
+            "rank": 0
+          },
+          {
+            "query": 58,
+            "rank": 0
+          },
+          {
+            "query": 59,
+            "rank": 0
+          }
+        ]
+      },
+      "timed_repetitions": 7,
+      "corpus_sha256": "2d334e4fd64610df6dcc99de836859e17d4b3d7127ecdbd3262ce836b69d7ad1",
+      "queries_sha256": "4a7be612c6ab65984c5a20c6ec2949663d23346e5d06fee1dbefe6b8c848c760",
+      "operations": {
+        "cli_add": {
+          "p50_ms": 4.704208,
+          "p95_ms": 17.725167,
+          "max_ms": 24.000583
+        },
+        "mcp_search_with_refresh": {
+          "p50_ms": 0.211708,
+          "p95_ms": 0.284458,
+          "max_ms": 0.562167
+        },
+        "cli_search_with_startup": {
+          "p50_ms": 10.942834,
+          "p95_ms": 11.018375,
+          "max_ms": 11.018375
+        }
+      }
+    },
+    {
+      "bm25": {
+        "build_ms": 140.946166,
+        "quality": {
+          "all": {
+            "hits_at_5": 25,
+            "mrr_at_10": 0.34972222222222216,
+            "queries": 60,
+            "recall_at_5": 0.4166666666666667
+          },
+          "concept": {
+            "hits_at_5": 0,
+            "mrr_at_10": -0.0,
+            "queries": 20,
+            "recall_at_5": 0.0
+          },
+          "exact": {
+            "hits_at_5": 20,
+            "mrr_at_10": 0.9199999999999999,
+            "queries": 20,
+            "recall_at_5": 1.0
+          },
+          "graph": {
+            "hits_at_5": 5,
+            "mrr_at_10": 0.12916666666666665,
+            "queries": 20,
+            "recall_at_5": 0.25
+          }
+        },
+        "query_p50_ms": 0.04575,
+        "query_p95_ms": 0.173375,
+        "query_ranks": [
+          {
+            "query": 0,
+            "rank": 1
+          },
+          {
+            "query": 1,
+            "rank": 1
+          },
+          {
+            "query": 2,
+            "rank": 1
+          },
+          {
+            "query": 3,
+            "rank": 5
+          },
+          {
+            "query": 4,
+            "rank": 1
+          },
+          {
+            "query": 5,
+            "rank": 1
+          },
+          {
+            "query": 6,
+            "rank": 1
+          },
+          {
+            "query": 7,
+            "rank": 1
+          },
+          {
+            "query": 8,
+            "rank": 1
+          },
+          {
+            "query": 9,
+            "rank": 1
+          },
+          {
+            "query": 10,
+            "rank": 1
+          },
+          {
+            "query": 11,
+            "rank": 1
+          },
+          {
+            "query": 12,
+            "rank": 1
+          },
+          {
+            "query": 13,
+            "rank": 1
+          },
+          {
+            "query": 14,
+            "rank": 5
+          },
+          {
+            "query": 15,
+            "rank": 1
+          },
+          {
+            "query": 16,
+            "rank": 1
+          },
+          {
+            "query": 17,
+            "rank": 1
+          },
+          {
+            "query": 18,
+            "rank": 1
+          },
+          {
+            "query": 19,
+            "rank": 1
+          },
+          {
+            "query": 20,
+            "rank": 0
+          },
+          {
+            "query": 21,
+            "rank": 0
+          },
+          {
+            "query": 22,
+            "rank": 0
+          },
+          {
+            "query": 23,
+            "rank": 0
+          },
+          {
+            "query": 24,
+            "rank": 0
+          },
+          {
+            "query": 25,
+            "rank": 0
+          },
+          {
+            "query": 26,
+            "rank": 0
+          },
+          {
+            "query": 27,
+            "rank": 0
+          },
+          {
+            "query": 28,
+            "rank": 0
+          },
+          {
+            "query": 29,
+            "rank": 0
+          },
+          {
+            "query": 30,
+            "rank": 0
+          },
+          {
+            "query": 31,
+            "rank": 0
+          },
+          {
+            "query": 32,
+            "rank": 0
+          },
+          {
+            "query": 33,
+            "rank": 0
+          },
+          {
+            "query": 34,
+            "rank": 0
+          },
+          {
+            "query": 35,
+            "rank": 0
+          },
+          {
+            "query": 36,
+            "rank": 0
+          },
+          {
+            "query": 37,
+            "rank": 0
+          },
+          {
+            "query": 38,
+            "rank": 0
+          },
+          {
+            "query": 39,
+            "rank": 0
+          },
+          {
+            "query": 40,
+            "rank": 0
+          },
+          {
+            "query": 41,
+            "rank": 0
+          },
+          {
+            "query": 42,
+            "rank": 4
+          },
+          {
+            "query": 43,
+            "rank": 0
+          },
+          {
+            "query": 44,
+            "rank": 0
+          },
+          {
+            "query": 45,
+            "rank": 0
+          },
+          {
+            "query": 46,
+            "rank": 0
+          },
+          {
+            "query": 47,
+            "rank": 0
+          },
+          {
+            "query": 48,
+            "rank": 0
+          },
+          {
+            "query": 49,
+            "rank": 0
+          },
+          {
+            "query": 50,
+            "rank": 3
+          },
+          {
+            "query": 51,
+            "rank": 0
+          },
+          {
+            "query": 52,
+            "rank": 0
+          },
+          {
+            "query": 53,
+            "rank": 1
+          },
+          {
+            "query": 54,
+            "rank": 0
+          },
+          {
+            "query": 55,
+            "rank": 0
+          },
+          {
+            "query": 56,
+            "rank": 2
+          },
+          {
+            "query": 57,
+            "rank": 0
+          },
+          {
+            "query": 58,
+            "rank": 0
+          },
+          {
+            "query": 59,
+            "rank": 2
+          }
+        ]
+      },
+      "memories": 50000,
+      "memka": {
+        "build_ms": 612.506917,
+        "quality": {
+          "all": {
+            "hits_at_5": 54,
+            "mrr_at_10": 0.6818253968253968,
+            "queries": 60,
+            "recall_at_5": 0.9
+          },
+          "concept": {
+            "hits_at_5": 16,
+            "mrr_at_10": 0.3171428571428571,
+            "queries": 20,
+            "recall_at_5": 0.8
+          },
+          "exact": {
+            "hits_at_5": 20,
+            "mrr_at_10": 0.8949999999999999,
+            "queries": 20,
+            "recall_at_5": 1.0
+          },
+          "graph": {
+            "hits_at_5": 18,
+            "mrr_at_10": 0.8333333333333334,
+            "queries": 20,
+            "recall_at_5": 0.9
+          }
+        },
+        "query_p50_ms": 0.38733300000000004,
+        "query_p95_ms": 0.502333,
+        "query_ranks": [
+          {
+            "query": 0,
+            "rank": 1
+          },
+          {
+            "query": 1,
+            "rank": 1
+          },
+          {
+            "query": 2,
+            "rank": 1
+          },
+          {
+            "query": 3,
+            "rank": 2
+          },
+          {
+            "query": 4,
+            "rank": 1
+          },
+          {
+            "query": 5,
+            "rank": 1
+          },
+          {
+            "query": 6,
+            "rank": 1
+          },
+          {
+            "query": 7,
+            "rank": 5
+          },
+          {
+            "query": 8,
+            "rank": 1
+          },
+          {
+            "query": 9,
+            "rank": 1
+          },
+          {
+            "query": 10,
+            "rank": 5
+          },
+          {
+            "query": 11,
+            "rank": 1
+          },
+          {
+            "query": 12,
+            "rank": 1
+          },
+          {
+            "query": 13,
+            "rank": 1
+          },
+          {
+            "query": 14,
+            "rank": 1
+          },
+          {
+            "query": 15,
+            "rank": 1
+          },
+          {
+            "query": 16,
+            "rank": 1
+          },
+          {
+            "query": 17,
+            "rank": 1
+          },
+          {
+            "query": 18,
+            "rank": 1
+          },
+          {
+            "query": 19,
+            "rank": 1
+          },
+          {
+            "query": 20,
+            "rank": 4
+          },
+          {
+            "query": 21,
+            "rank": 3
+          },
+          {
+            "query": 22,
+            "rank": 3
+          },
+          {
+            "query": 23,
+            "rank": 3
+          },
+          {
+            "query": 24,
+            "rank": 2
+          },
+          {
+            "query": 25,
+            "rank": 0
+          },
+          {
+            "query": 26,
+            "rank": 5
+          },
+          {
+            "query": 27,
+            "rank": 4
+          },
+          {
+            "query": 28,
+            "rank": 2
+          },
+          {
+            "query": 29,
+            "rank": 2
+          },
+          {
+            "query": 30,
+            "rank": 3
+          },
+          {
+            "query": 31,
+            "rank": 2
+          },
+          {
+            "query": 32,
+            "rank": 6
+          },
+          {
+            "query": 33,
+            "rank": 3
+          },
+          {
+            "query": 34,
+            "rank": 7
+          },
+          {
+            "query": 35,
+            "rank": 2
+          },
+          {
+            "query": 36,
+            "rank": 3
+          },
+          {
+            "query": 37,
+            "rank": 2
+          },
+          {
+            "query": 38,
+            "rank": 3
+          },
+          {
+            "query": 39,
+            "rank": 0
+          },
+          {
+            "query": 40,
+            "rank": 1
+          },
+          {
+            "query": 41,
+            "rank": 0
+          },
+          {
+            "query": 42,
+            "rank": 1
+          },
+          {
+            "query": 43,
+            "rank": 1
+          },
+          {
+            "query": 44,
+            "rank": 1
+          },
+          {
+            "query": 45,
+            "rank": 1
+          },
+          {
+            "query": 46,
+            "rank": 1
+          },
+          {
+            "query": 47,
+            "rank": 1
+          },
+          {
+            "query": 48,
+            "rank": 1
+          },
+          {
+            "query": 49,
+            "rank": 0
+          },
+          {
+            "query": 50,
+            "rank": 1
+          },
+          {
+            "query": 51,
+            "rank": 1
+          },
+          {
+            "query": 52,
+            "rank": 3
+          },
+          {
+            "query": 53,
+            "rank": 1
+          },
+          {
+            "query": 54,
+            "rank": 1
+          },
+          {
+            "query": 55,
+            "rank": 1
+          },
+          {
+            "query": 56,
+            "rank": 3
+          },
+          {
+            "query": 57,
+            "rank": 1
+          },
+          {
+            "query": 58,
+            "rank": 1
+          },
+          {
+            "query": 59,
+            "rank": 1
+          }
+        ],
+        "svd_rank": 24
+      },
+      "queries": 60,
+      "substring": {
+        "build_ms": 23.391125,
+        "quality": {
+          "all": {
+            "hits_at_5": 17,
+            "mrr_at_10": 0.2833333333333333,
+            "queries": 60,
+            "recall_at_5": 0.2833333333333333
+          },
+          "concept": {
+            "hits_at_5": 0,
+            "mrr_at_10": -0.0,
+            "queries": 20,
+            "recall_at_5": 0.0
+          },
+          "exact": {
+            "hits_at_5": 17,
+            "mrr_at_10": 0.85,
+            "queries": 20,
+            "recall_at_5": 0.85
+          },
+          "graph": {
+            "hits_at_5": 0,
+            "mrr_at_10": -0.0,
+            "queries": 20,
+            "recall_at_5": 0.0
+          }
+        },
+        "query_p50_ms": 2.548833,
+        "query_p95_ms": 3.9430410000000005,
+        "query_ranks": [
+          {
+            "query": 0,
+            "rank": 1
+          },
+          {
+            "query": 1,
+            "rank": 1
+          },
+          {
+            "query": 2,
+            "rank": 0
+          },
+          {
+            "query": 3,
+            "rank": 0
+          },
+          {
+            "query": 4,
+            "rank": 1
+          },
+          {
+            "query": 5,
+            "rank": 1
+          },
+          {
+            "query": 6,
+            "rank": 1
+          },
+          {
+            "query": 7,
+            "rank": 1
+          },
+          {
+            "query": 8,
+            "rank": 1
+          },
+          {
+            "query": 9,
+            "rank": 1
+          },
+          {
+            "query": 10,
+            "rank": 1
+          },
+          {
+            "query": 11,
+            "rank": 1
+          },
+          {
+            "query": 12,
+            "rank": 1
+          },
+          {
+            "query": 13,
+            "rank": 1
+          },
+          {
+            "query": 14,
+            "rank": 0
+          },
+          {
+            "query": 15,
+            "rank": 1
+          },
+          {
+            "query": 16,
+            "rank": 1
+          },
+          {
+            "query": 17,
+            "rank": 1
+          },
+          {
+            "query": 18,
+            "rank": 1
+          },
+          {
+            "query": 19,
+            "rank": 1
+          },
+          {
+            "query": 20,
+            "rank": 0
+          },
+          {
+            "query": 21,
+            "rank": 0
+          },
+          {
+            "query": 22,
+            "rank": 0
+          },
+          {
+            "query": 23,
+            "rank": 0
+          },
+          {
+            "query": 24,
+            "rank": 0
+          },
+          {
+            "query": 25,
+            "rank": 0
+          },
+          {
+            "query": 26,
+            "rank": 0
+          },
+          {
+            "query": 27,
+            "rank": 0
+          },
+          {
+            "query": 28,
+            "rank": 0
+          },
+          {
+            "query": 29,
+            "rank": 0
+          },
+          {
+            "query": 30,
+            "rank": 0
+          },
+          {
+            "query": 31,
+            "rank": 0
+          },
+          {
+            "query": 32,
+            "rank": 0
+          },
+          {
+            "query": 33,
+            "rank": 0
+          },
+          {
+            "query": 34,
+            "rank": 0
+          },
+          {
+            "query": 35,
+            "rank": 0
+          },
+          {
+            "query": 36,
+            "rank": 0
+          },
+          {
+            "query": 37,
+            "rank": 0
+          },
+          {
+            "query": 38,
+            "rank": 0
+          },
+          {
+            "query": 39,
+            "rank": 0
+          },
+          {
+            "query": 40,
+            "rank": 0
+          },
+          {
+            "query": 41,
+            "rank": 0
+          },
+          {
+            "query": 42,
+            "rank": 0
+          },
+          {
+            "query": 43,
+            "rank": 0
+          },
+          {
+            "query": 44,
+            "rank": 0
+          },
+          {
+            "query": 45,
+            "rank": 0
+          },
+          {
+            "query": 46,
+            "rank": 0
+          },
+          {
+            "query": 47,
+            "rank": 0
+          },
+          {
+            "query": 48,
+            "rank": 0
+          },
+          {
+            "query": 49,
+            "rank": 0
+          },
+          {
+            "query": 50,
+            "rank": 0
+          },
+          {
+            "query": 51,
+            "rank": 0
+          },
+          {
+            "query": 52,
+            "rank": 0
+          },
+          {
+            "query": 53,
+            "rank": 0
+          },
+          {
+            "query": 54,
+            "rank": 0
+          },
+          {
+            "query": 55,
+            "rank": 0
+          },
+          {
+            "query": 56,
+            "rank": 0
+          },
+          {
+            "query": 57,
+            "rank": 0
+          },
+          {
+            "query": 58,
+            "rank": 0
+          },
+          {
+            "query": 59,
+            "rank": 0
+          }
+        ]
+      },
+      "timed_repetitions": 7,
+      "corpus_sha256": "3e97cc97faca7f5c060b9aa7a8d978369a5f14503805d91a926a4a67b3152cc4",
+      "queries_sha256": "4a7be612c6ab65984c5a20c6ec2949663d23346e5d06fee1dbefe6b8c848c760",
+      "operations": {
+        "cli_add": {
+          "p50_ms": 4.423833,
+          "p95_ms": 5.2125,
+          "max_ms": 7.935375
+        },
+        "mcp_search_with_refresh": {
+          "p50_ms": 0.317,
+          "p95_ms": 0.44675,
+          "max_ms": 0.549667
+        },
+        "cli_search_with_startup": {
+          "p50_ms": 35.518083,
+          "p95_ms": 36.896666,
+          "max_ms": 36.896666
+        }
+      }
+    }
+  ]
+}
