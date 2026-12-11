@@ -60,8 +60,10 @@ I built Memka because local agent memory stacks had grown to 409–514 MB. A col
 Requires Rust 1.89+ to build from source, or grab a prebuilt binary from [Releases](https://github.com/deeflect/memka/releases).
 
 ```sh
-cargo install --git https://github.com/deeflect/memka
+cargo install memka
 ```
+
+Or install from source / grab a prebuilt binary from [Releases](https://github.com/deeflect/memka/releases).
 
 Index any folder of Markdown notes (Obsidian, Basic Memory, or plain `.md` files) and search right away:
 
@@ -74,11 +76,10 @@ memka mcp --root ~/notes
 ### Docker (`3.85 MB` `FROM scratch`)
 
 ```sh
-docker build --platform linux/amd64 -t memka .
 docker run -d --name memka --restart unless-stopped \
   -p 127.0.0.1:8001:8000 \
   -v "$VAULT:/data" \
-  memka
+  ghcr.io/deeflect/memka:latest
 ```
 
 Streamable HTTP MCP listens at `http://127.0.0.1:8001/mcp` (`GET /healthz` returns live note count and version). Bind to `127.0.0.1` and put Tailscale Serve or a private proxy in front for remote agents.

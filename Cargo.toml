@@ -12,6 +12,7 @@ documentation = "https://memka.dev/docs/"
 readme = "README.md"
 keywords = ["mcp", "markdown", "memory", "search", "ai-agents"]
 categories = ["command-line-utilities", "text-processing"]
+exclude = ["assets/", "bench/", "tools/", "Dockerfile", ".dockerignore", ".github/"]
 
 [dependencies]
 serde_yaml = "0.9"

@@ -52,7 +52,7 @@ fn mcp_wire_and_external_cli_freshness() {
         .arg(&root)
         .args([
             "--text",
-            "Tresillo scheduling",
+            "Solstice scheduling",
             "--tag",
             "team",
             "--source",
@@ -64,9 +64,9 @@ fn mcp_wire_and_external_cli_freshness() {
 
     let hits = tool!(
         "mem_search",
-        json!({"query":"Tresillo","budget_tokens":2,"top_k":1})
+        json!({"query":"Solstice","budget_tokens":2,"top_k":1})
     );
-    assert_eq!(hits[0]["text"], "Tresillo");
+    assert_eq!(hits[0]["text"], "Solstice");
     fs::write(root.join("new.md"), "# Bramble demand").unwrap();
     assert_eq!(
         tool!("mem_context", json!({"command":"recent"}))

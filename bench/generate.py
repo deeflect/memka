@@ -8,7 +8,7 @@ from pathlib import Path
 HERE = Path(__file__).resolve().parent
 TOPICS = [line.split('\t') for line in (HERE / "topics.tsv").read_text().splitlines()]
 OBS = [line.split("\t") for line in (HERE / "observations.tsv").read_text().splitlines()]
-PROJECTS = "Kestrel CoreKernel Vesper Bramble Tresillo Briefing".split()
+PROJECTS = "Kestrel CoreKernel Vesper Bramble Solstice Beacon".split()
 OWNERS = "fern ivo noor zia ari ves rue sam lux ren teo jan kit lea kay max tai eli sky sol".split()
 # Operating details are independent of the query file.
 SUBJECTS = ("settlement rollback,custody,rollout,escalation,ownership,collection,threshold,"
@@ -33,7 +33,7 @@ TEMPLATES = [
     "In the {room} meeting, @{owner} deferred {area} for {project}. Attach measurements from {file}.",
     "Agent session {ticket}: inspected {file} on {project}; {area} still needs a reproduction from @{owner}.",
     "Decision on {project}: archive {file} after the {area} review. @{owner} will check the {room} copy.",
-    "Briefing for @{owner}: confirm the {area} estimate against {project} before closing ticket {ticket}.",
+    "Beacon for @{owner}: confirm the {area} estimate against {project} before closing ticket {ticket}.",
     "{project} handoff in {room}: {area} remains pending. Contact @{owner} with notes from {file}.",
     "From: @{owner}\nSubject: {project} {area}\nThe test run in {room} is attached to {file}.",
 ]
