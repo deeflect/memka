@@ -13,6 +13,8 @@
   3.4 MiB Rust binary · 0.146 ms POPCNT search · 5 MCP tools (2.5 KB schema) · Zero GPUs · Apache-2.0
 </p>
 
+[![Indexed on TensorBlock MCP Index](https://mcp-index.tensorblock.co/v1/servers/github-deeflect-memka-c1465f6d/badge.svg)](https://www.tensorblock.co/mcp/servers/github-deeflect-memka-c1465f6d)
+
 <p align="center">
   <a href="https://memka.dev">Website</a> ·
   <a href="https://memka.dev/docs/">Docs</a> ·
