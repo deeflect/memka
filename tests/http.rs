@@ -22,13 +22,20 @@ impl Drop for Server {
 }
 impl Server {
     fn start() -> Self {
+        Self::start_with_env(&[])
+    }
+    fn start_with_env(vars: &[(&str, &str)]) -> Self {
         let root = tempfile::tempdir().unwrap();
-        let mut child = Command::new(env!("CARGO_BIN_EXE_memka"))
-            .args(["serve", "--bind", "127.0.0.1:0", "--root"])
+        let mut cmd = Command::new(env!("CARGO_BIN_EXE_memka"));
+        cmd.args(["serve", "--bind", "127.0.0.1:0", "--root"])
             .arg(root.path())
-            .stderr(Stdio::piped())
-            .spawn()
-            .unwrap();
+            .env_remove("MEMKA_TOKEN")
+            .env_remove("MEMKA_HTTP_TIMEOUT_MS")
+            .stderr(Stdio::piped());
+        for (k, v) in vars {
+            cmd.env(k, v);
+        }
+        let mut child = cmd.spawn().unwrap();
         let mut line = String::new();
         BufReader::new(child.stderr.as_mut().unwrap())
             .read_line(&mut line)
@@ -291,5 +298,143 @@ fn bad_requests_are_bounded_and_leave_the_server_available() {
     );
     assert_eq!(server.request("GET", "/mcp", "", "").status, 405);
     assert_eq!(server.request("GET", "/missing", "", "").status, 404);
+    assert_eq!(
+        server
+            .raw("GET /healthz HTTP/1.1\r\nHost: untrusted.example\r\n\r\n")
+            .status,
+        403
+    );
+    assert_eq!(
+        server
+            .raw("GET /healthz HTTP/1.1\r\nHost: localhost:+80\r\n\r\n")
+            .status,
+        403
+    );
+    assert_eq!(
+        server
+            .raw("POST /mcp HTTP/1.1\r\nHost: localhost\r\nOrigin: http://localhost.evil.com\r\nContent-Type: application/json\r\nContent-Length: 2\r\n\r\n{}")
+            .status,
+        403
+    );
+    assert_eq!(
+        server
+            .raw("POST /mcp HTTP/1.1\r\nHost: localhost\r\nOrigin: http://localhost:3000\r\nContent-Type: application/json; charset=utf-8\r\nContent-Length: 2\r\n\r\n{}")
+            .status,
+        400
+    );
+    assert_eq!(server.request("DELETE", "/mcp", "", "").status, 400);
+    assert_eq!(server.request("DELETE", "/mcp", "nonexistent", "").status, 404);
+    let session = server.initialize();
+    assert_eq!(
+        server
+            .post(
+                &session,
+                json!({"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2025-11-25"}})
+            )
+            .status,
+        400
+    );
     assert_eq!(server.request("GET", "/healthz", "", "").status, 200);
+}
+
+#[test]
+fn slow_drip_clients_hit_wall_clock_deadline() {
+    let server = Server::start_with_env(&[("MEMKA_HTTP_TIMEOUT_MS", "300")]);
+    let mut streams: Vec<_> = (0..8)
+        .map(|_| {
+            let mut s = TcpStream::connect(server.addr).unwrap();
+            s.set_read_timeout(Some(Duration::from_secs(3))).unwrap();
+            s.write_all(b"POST /mcp HTTP/1.1\r\nHost: localhost\r\n")
+                .unwrap();
+            s
+        })
+        .collect();
+    for _ in 0..5 {
+        thread::sleep(Duration::from_millis(90));
+        for s in &mut streams {
+            let _ = s.write_all(b"X");
+        }
+    }
+    let mut got_408 = 0;
+    for s in streams {
+        let mut resp = String::new();
+        let _ = BufReader::new(s).read_line(&mut resp);
+        if resp.contains("408") {
+            got_408 += 1;
+        }
+    }
+    assert!(got_408 >= 1, "expected slow clients to receive 408");
+    assert_eq!(server.request("GET", "/healthz", "", "").status, 200);
+}
+
+#[test]
+fn bearer_token_guards_mcp_when_configured() {
+    let server = Server::start_with_env(&[("MEMKA_TOKEN", "top-secret-token-123")]);
+    assert_eq!(server.request("GET", "/healthz", "", "").status, 200);
+    let init = json!({"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2025-11-25"}}).to_string();
+    // Missing token -> 401
+    assert_eq!(server.request("POST", "/mcp", "", &init).status, 401);
+    // Wrong token -> 401
+    assert_eq!(
+        server
+            .raw(&format!(
+                "POST /mcp HTTP/1.1\r\nHost: {}\r\nAuthorization: Bearer wrong\r\nContent-Type: application/json\r\nContent-Length: {}\r\n\r\n{init}",
+                server.addr,
+                init.len()
+            ))
+            .status,
+        401
+    );
+    // Valid token -> 200
+    let ok = server.raw(&format!(
+        "POST /mcp HTTP/1.1\r\nHost: {}\r\nAuthorization: Bearer top-secret-token-123\r\nContent-Type: application/json\r\nContent-Length: {}\r\n\r\n{init}",
+        server.addr,
+        init.len()
+    ));
+    assert_eq!(ok.status, 200);
+    let sid = ok.session.unwrap();
+    // DELETE without token -> 401; with token -> 204
+    assert_eq!(server.request("DELETE", "/mcp", &sid, "").status, 401);
+    // 401 response includes WWW-Authenticate: Bearer
+    {
+        let mut s = TcpStream::connect(server.addr).unwrap();
+        s.write_all(
+            format!(
+                "POST /mcp HTTP/1.1\r\nHost: {}\r\nContent-Type: application/json\r\nContent-Length: 2\r\n\r\n{{}}",
+                server.addr
+            )
+            .as_bytes(),
+        )
+        .unwrap();
+        let mut resp = String::new();
+        s.read_to_string(&mut resp).unwrap();
+        assert!(resp.contains("401 Unauthorized"));
+        assert!(resp.contains("WWW-Authenticate: Bearer"));
+    }
+    assert_eq!(
+        server
+            .raw(&format!(
+                "DELETE /mcp HTTP/1.1\r\nHost: {}\r\nAuthorization: Bearer top-secret-token-123\r\nMcp-Session-Id: {sid}\r\n\r\n",
+                server.addr
+            ))
+            .status,
+        204
+    );
+
+    // Invalid MEMKA_TOKEN or MEMKA_HTTP_TIMEOUT_MS fails fast at startup
+    let dir = tempfile::tempdir().unwrap();
+    for (k, v) in [
+        ("MEMKA_TOKEN", " trailing "),
+        ("MEMKA_HTTP_TIMEOUT_MS", "0"),
+        ("MEMKA_HTTP_TIMEOUT_MS", "abc"),
+        ("MEMKA_HTTP_TIMEOUT_MS", "18446744073709551615"),
+    ] {
+        let out = Command::new(env!("CARGO_BIN_EXE_memka"))
+            .args(["serve", "--bind", "127.0.0.1:0", "--root"])
+            .arg(dir.path())
+            .env(k, v)
+            .output()
+            .unwrap();
+        assert!(!out.status.success(), "expected startup failure for {k}={v}");
+    }
 }

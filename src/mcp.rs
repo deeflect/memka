@@ -10,11 +10,12 @@ fn tools() -> Value {
     let schema = |name: &str, desc: &str, props: Value, required: &[&str]| json!({"name":name,"description":desc,"inputSchema":{"type":"object","properties":props,"required":required,"additionalProperties":false}});
     let string = json!({"type":"string"});
     let number = json!({"type":"integer","minimum":0});
+    let line = json!({"type":"integer","minimum":1});
     let flag = json!({"type":"boolean"});
     let tags = json!({"type":"array","items":string});
     json!({"tools":[
         schema("mem_search","Rank vault excerpts. Archived and superseded notes rank lower by default.",json!({"query":string,"project":string,"note_type":string,"include_superseded":flag,"top_k":number,"budget_tokens":number,"half_life_days":{"type":"number","exclusiveMinimum":0}}),&["query"]),
-        schema("mem_read","Read by path, permalink, memory:// URI or title. Lines are 1-based inclusive within the selected section. Returns SHA-256.",json!({"identifier":string,"section":string,"start_line":number,"end_line":number,"max_tokens":number,"include_content":flag}),&["identifier"]),
+        schema("mem_read","Read by path, permalink, memory:// URI or title. Lines are 1-based inclusive within the selected section. Returns SHA-256.",json!({"identifier":string,"section":string,"start_line":line,"end_line":line,"max_tokens":number,"include_content":flag}),&["identifier"]),
         schema("mem_write","Create or replace a Markdown note by path or title and directory. Supersedes accepts a target identifier.",json!({"path":string,"title":string,"directory":string,"content":string,"tags":tags,"project":string,"status":{"enum":["current","superseded"]},"supersedes":string,"expected_checksum":string,"allow_secrets":flag}),&["content"]),
         schema("mem_edit","Edit a note. Use content for append, prepend or replace_section, find and replacement for find_replace, metadata for set_metadata.",json!({"identifier":string,"command":{"enum":["append","prepend","find_replace","replace_section","set_metadata","delete"]},"content":string,"section":string,"find":string,"replacement":string,"metadata":{"type":"object"},"expected_checksum":string,"allow_secrets":flag}),&["identifier","command"]),
         schema("mem_context","Follow incoming and outgoing links from identifier, or list projects or recent notes.",json!({"identifier":string,"command":{"enum":["projects","recent"]},"depth":{"type":"integer","minimum":1,"maximum":3},"limit":number}),&[])
@@ -113,6 +114,7 @@ impl McpSession {
                         name,
                         v["params"]
                             .get("arguments")
+                            .filter(|a| !a.is_null())
                             .cloned()
                             .unwrap_or_else(|| json!({})),
                         store,
@@ -136,17 +138,67 @@ impl McpSession {
     }
 }
 
+pub(crate) const LINE_LIMIT: usize = 4 << 20;
+
+pub(crate) fn read_bounded_line(
+    reader: &mut impl BufRead,
+    buf: &mut Vec<u8>,
+    limit: usize,
+) -> io::Result<Option<std::result::Result<(), ()>>> {
+    buf.clear();
+    let mut oversized = false;
+    loop {
+        let avail = match reader.fill_buf() {
+            Ok(a) => a,
+            Err(e) if e.kind() == io::ErrorKind::Interrupted => continue,
+            Err(e) => return Err(e),
+        };
+        if avail.is_empty() {
+            return if buf.is_empty() && !oversized {
+                Ok(None)
+            } else if oversized {
+                Ok(Some(Err(())))
+            } else {
+                Ok(Some(Ok(())))
+            };
+        }
+        let newline = avail.iter().position(|&b| b == b'\n');
+        let chunk_len = newline.map_or(avail.len(), |i| i + 1);
+        if !oversized {
+            let take = newline.unwrap_or(avail.len());
+            if buf.len() + take > limit {
+                oversized = true;
+                buf.clear();
+            } else {
+                buf.extend_from_slice(&avail[..take]);
+            }
+        }
+        reader.consume(chunk_len);
+        if newline.is_some() {
+            if !oversized && buf.ends_with(b"\r") {
+                buf.pop();
+            }
+            return Ok(Some(if oversized { Err(()) } else { Ok(()) }));
+        }
+    }
+}
+
 pub fn serve(root: &Path) -> Result<()> {
     let mut store = Store::open(root, false)?;
+    let mut stdin = io::stdin().lock();
     let mut stdout = io::stdout().lock();
     let mut session = McpSession::default();
-    for line in io::stdin().lock().lines() {
-        let response = match serde_json::from_str(&line?) {
-            Ok(req) => match session.dispatch(&req, &mut store) {
-                Some(response) => response,
-                None => continue,
+    let mut buf = Vec::new();
+    while let Some(status) = read_bounded_line(&mut stdin, &mut buf, LINE_LIMIT)? {
+        let response = match status.ok().and_then(|()| std::str::from_utf8(&buf).ok()) {
+            Some(line) => match serde_json::from_str(line) {
+                Ok(req) => match session.dispatch(&req, &mut store) {
+                    Some(response) => response,
+                    None => continue,
+                },
+                Err(_) => parse_error(),
             },
-            Err(_) => parse_error(),
+            None => parse_error(),
         };
         serde_json::to_writer(&mut stdout, &response)?;
         stdout.write_all(b"\n")?;

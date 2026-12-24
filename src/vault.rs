@@ -1,15 +1,14 @@
 use crate::{
     Result,
-    notes::{Catalog, Fence, Note, checksum, field, frontmatter, markdown, slug},
+    notes::{Catalog, Fence, Mapping, Note, checksum, field, frontmatter, markdown, slug},
     store::Store,
 };
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
-use serde_yaml::Mapping;
 use std::{
     collections::{BTreeMap, BTreeSet, VecDeque},
-    fs,
-    io::Write,
+    fs::{self, OpenOptions},
+    io::{Read as _, Write},
     ops::Range,
     path::{Component, Path, PathBuf},
 };
@@ -54,14 +53,7 @@ pub fn guard(text: &str, allow: bool) -> Result<()> {
                 s.starts_with("PRIVATE KEY-----") || s.contains(" PRIVATE KEY-----")
             })
         })
-        || text.match_indices("Bearer ").any(|(i, _)| {
-            text[i + 7..]
-                .bytes()
-                .take_while(|b| b.is_ascii_alphanumeric() || b"._-".contains(b))
-                .take(24)
-                .count()
-                == 24
-        })
+        || has_bearer_token(text)
     {
         return fail(
             "secret_detected",
@@ -71,8 +63,58 @@ pub fn guard(text: &str, allow: bool) -> Result<()> {
     Ok(())
 }
 
+fn has_bearer_token(text: &str) -> bool {
+    let b = text.as_bytes();
+    let mut i = 0;
+    while i + 7 <= b.len() {
+        if b[i..i + 6].eq_ignore_ascii_case(b"bearer") && matches!(b[i + 6], b' ' | b'\t') {
+            let mut j = i + 6;
+            while j < b.len() && matches!(b[j], b' ' | b'\t') {
+                j += 1;
+            }
+            let token_len = b[j..]
+                .iter()
+                .take_while(|&&c| c.is_ascii_alphanumeric() || b"._-+/=".contains(&c))
+                .take(24)
+                .count();
+            if token_len == 24 {
+                return true;
+            }
+            i = j;
+        } else {
+            i += 1;
+        }
+    }
+    false
+}
+
+fn read_no_follow(path: &Path) -> std::io::Result<String> {
+    let mut opts = OpenOptions::new();
+    opts.read(true);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt;
+        opts.custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK);
+    }
+    let mut f = opts.open(path)?;
+    if !f.metadata()?.is_file() {
+        return Err(std::io::Error::new(
+            std::io::ErrorKind::InvalidInput,
+            "not a regular file",
+        ));
+    }
+    let mut s = String::new();
+    f.read_to_string(&mut s)?;
+    Ok(s)
+}
+
 fn safe_path(root: &Path, relative: &str) -> Result<PathBuf> {
+    let stem_blank = Path::new(relative)
+        .file_stem()
+        .and_then(|s| s.to_str())
+        .is_none_or(|s| s.trim().is_empty());
     if !markdown(relative)
+        || stem_blank
         || relative
             .split('/')
             .any(|p| p.is_empty() || p.starts_with('.'))
@@ -106,14 +148,15 @@ fn atomic(path: &Path, bytes: &[u8]) -> Result<()> {
     let parent = path.parent().ok_or("missing parent")?;
     fs::create_dir_all(parent)?;
     let mut tmp = tempfile::NamedTempFile::new_in(parent)?;
-    if let Ok(meta) = path.metadata() {
+    if let Ok(meta) = fs::symlink_metadata(path)
+        && !meta.is_symlink()
+    {
         tmp.as_file().set_permissions(meta.permissions())?;
     }
     tmp.write_all(bytes)?;
     tmp.as_file().sync_all()?;
     tmp.persist(path)?;
-    #[cfg(unix)]
-    fs::File::open(parent)?.sync_all()?;
+    crate::sync_dir(parent)?;
     Ok(())
 }
 
@@ -126,12 +169,14 @@ struct Change {
 }
 pub(crate) fn recover(root: &Path) -> Result<()> {
     let intent = root.join(".memka/pending.json");
-    let data = match fs::read(&intent) {
+    let data = match read_no_follow(&intent) {
         Ok(s) => s,
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(()),
         Err(e) => return Err(e.into()),
     };
-    let changes: Vec<Change> = serde_json::from_slice(&data)?;
+    let changes: Vec<Change> = serde_json::from_str(&data)?;
+    // Pass 1: validate every entry before writing anything so a conflict never leaves a half-applied pair.
+    let mut pending = Vec::with_capacity(changes.len());
     for c in changes {
         let p = safe_path(root, &c.path)?;
         let current = optional_read(&p)?;
@@ -144,13 +189,20 @@ pub(crate) fn recover(root: &Path) -> Result<()> {
                 "external change during supersession; pending transaction retained",
             );
         }
-        atomic(&p, c.content.as_bytes())?;
+        pending.push((p, c.content));
     }
-    fs::remove_file(intent)?;
+    // Pass 2: apply validated writes atomically, then remove and fsync the intent file removal.
+    for (p, content) in pending {
+        atomic(&p, content.as_bytes())?;
+    }
+    fs::remove_file(&intent)?;
+    if let Some(parent) = intent.parent() {
+        crate::sync_dir(parent)?;
+    }
     Ok(())
 }
 fn optional_read(path: &Path) -> Result<Option<String>> {
-    match fs::read_to_string(path) {
+    match read_no_follow(path) {
         Ok(s) => Ok(Some(s)),
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(None),
         Err(e) => Err(e.into()),
@@ -161,7 +213,7 @@ fn writable(current: Option<&str>, expected: Option<&str>) -> Result<()> {
         && frontmatter(raw)?
             .0
             .get("locked")
-            .and_then(serde_yaml::Value::as_bool)
+            .and_then(Value::as_bool)
             == Some(true)
     {
         return fail("locked", "note is locked");
@@ -174,24 +226,29 @@ fn writable(current: Option<&str>, expected: Option<&str>) -> Result<()> {
     Ok(())
 }
 fn render(meta: &Mapping, body: &str) -> Result<String> {
-    Ok(format!(
-        "---\n{}---\n{}",
-        serde_yaml::to_string(meta)?,
-        body
-    ))
+    let mut yaml = serde_saphyr::to_string(meta)?;
+    if !yaml.ends_with('\n') {
+        yaml.push('\n');
+    }
+    Ok(format!("---\n{yaml}---\n{body}"))
 }
 fn set<T: Serialize>(meta: &mut Mapping, k: &str, v: T) -> Result<()> {
-    meta.insert(k.into(), serde_yaml::to_value(v)?);
+    meta.insert(k.to_owned(), serde_json::to_value(v)?);
     Ok(())
 }
-fn validate(meta: &Mapping) -> Result<()> {
-    if let Some(s) = meta.get("status")
+fn validate(meta: &Mapping, strict_status: bool) -> Result<()> {
+    if strict_status
+        && let Some(s) = meta.get("status")
+        && !s.is_null()
         && !matches!(s.as_str(), Some("current" | "superseded"))
     {
         return fail("invalid_status", "status must be current or superseded");
     }
     for k in ["locked", "bm_parse_semantics"] {
-        if meta.get(k).is_some_and(|v| v.as_bool().is_none()) {
+        if meta
+            .get(k)
+            .is_some_and(|v| !v.is_null() && v.as_bool().is_none())
+        {
             return Err(format!("{k} must be boolean").into());
         }
     }
@@ -199,6 +256,17 @@ fn validate(meta: &Mapping) -> Result<()> {
 }
 fn summary(n: &Note) -> Value {
     json!({"path":n.path,"title":n.title,"permalink":n.permalink,"project":n.project,"type":n.note_type,"status":n.status})
+}
+fn strip_closing_hashes(s: &str) -> &str {
+    let trimmed = s.trim_end();
+    let without = trimmed.trim_end_matches('#');
+    if without.len() < trimmed.len()
+        && (without.is_empty() || without.ends_with(|c: char| c.is_ascii_whitespace()))
+    {
+        without.trim_end()
+    } else {
+        trimmed
+    }
 }
 fn section(body: &str, name: &str) -> Result<Range<usize>> {
     let mut result = None;
@@ -215,10 +283,7 @@ fn section(body: &str, name: &str) -> Result<Range<usize>> {
                     return Ok(start..pos);
                 }
                 if result.is_none()
-                    && s[level..]
-                        .trim()
-                        .trim_end_matches('#')
-                        .trim_end()
+                    && strip_closing_hashes(s[level..].trim())
                         .eq_ignore_ascii_case(name.trim_start_matches('#').trim())
                 {
                     result = Some((pos + line.len(), level));
@@ -246,7 +311,7 @@ pub fn read(store: &mut Store, a: Read) -> Result<Value> {
     let _lock = store.lock_fresh()?;
     let c = &store.index().catalog;
     let n = &c.notes[c.resolve(&a.identifier)?];
-    let raw = fs::read_to_string(safe_path(store.root(), &n.path)?)?;
+    let raw = read_no_follow(&safe_path(store.root(), &n.path)?)?;
     let mut result = summary(n);
     let obj = result.as_object_mut().unwrap();
     obj.extend([
@@ -268,19 +333,30 @@ pub fn read(store: &mut Store, a: Read) -> Result<Value> {
         if start == 0 || end < start {
             return Err("invalid 1-based line range".into());
         }
-        let selected: String = content
-            .split_inclusive('\n')
-            .skip(start - 1)
-            .take(end - start + 1)
-            .collect();
-        let mut limit = selected
-            .len()
-            .min(a.max_tokens.unwrap_or(usize::MAX).saturating_mul(4));
-        while !selected.is_char_boundary(limit) {
-            limit -= 1;
+        let mut byte_start = content.len();
+        let mut byte_end = content.len();
+        let mut pos = 0;
+        let mut line_no = 0usize;
+        for line in content.split_inclusive('\n') {
+            line_no += 1;
+            if line_no == start {
+                byte_start = pos;
+            }
+            pos += line.len();
+            if line_no == end {
+                byte_end = pos;
+                break;
+            }
         }
-        obj.insert("content".into(), json!(&selected[..limit]));
-        obj.insert("truncated".into(), json!(limit < selected.len()));
+        let selected = if byte_start < byte_end {
+            &content[byte_start..byte_end]
+        } else {
+            ""
+        };
+        let max_bytes = a.max_tokens.unwrap_or(usize::MAX).saturating_mul(4);
+        let prefix = crate::utf8_prefix(selected, max_bytes);
+        obj.insert("content".into(), json!(prefix));
+        obj.insert("truncated".into(), json!(prefix.len() < selected.len()));
     }
     Ok(result)
 }
@@ -315,11 +391,8 @@ pub fn write(store: &mut Store, a: WriteNote) -> Result<Value> {
                 .ok_or("path or title required")?;
             let mut base = slug(title);
             if base.len() > 220 {
-                let mut end = 200;
-                while !base.is_char_boundary(end) {
-                    end -= 1;
-                }
-                base.truncate(end);
+                let prefix_len = crate::utf8_prefix(&base, 200).len();
+                base.truncate(prefix_len);
                 base.push_str(&format!("-{}", &checksum(title)[..12]));
             }
             let file = format!("{base}.md");
@@ -351,6 +424,7 @@ pub fn write(store: &mut Store, a: WriteNote) -> Result<Value> {
     }
     guard(&a.content, a.allow_secrets)?;
     let (fields, body) = frontmatter(&a.content)?;
+    let strict_status = a.status.is_some() || fields.contains_key("status");
     meta.extend(fields);
     if let Some(t) = &a.title {
         set(&mut meta, "title", t)?;
@@ -362,6 +436,8 @@ pub fn write(store: &mut Store, a: WriteNote) -> Result<Value> {
             Path::new(&path)
                 .file_stem()
                 .and_then(|s| s.to_str())
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
                 .unwrap_or("note"),
         )?;
     }
@@ -388,7 +464,7 @@ pub fn write(store: &mut Store, a: WriteNote) -> Result<Value> {
     if let Some(v) = a.status {
         set(&mut meta, "status", v)?;
     }
-    validate(&meta)?;
+    validate(&meta, strict_status)?;
     let mut body = body.to_owned();
     let mut changes = vec![];
     if let Some(id) = a.supersedes {
@@ -400,13 +476,13 @@ pub fn write(store: &mut Store, a: WriteNote) -> Result<Value> {
             return fail("invalid_target", "a note cannot supersede itself");
         }
         let target_path = safe_path(root, &target.path)?;
-        let raw = fs::read_to_string(target_path)?;
+        let raw = read_no_follow(&target_path)?;
         writable(Some(&raw), None)?;
         let (mut fields, old_body) = frontmatter(&raw)?;
         let date = chrono::DateTime::from_timestamp(crate::now(), 0)
-            .unwrap()
+            .unwrap_or_default()
             .format("%Y-%m-%d");
-        let title = field(&meta, "title").unwrap();
+        let title = field(&meta, "title").unwrap_or("note");
         let marker = format!("by [[{title}]]");
         let already = old_body
             .lines()
@@ -470,10 +546,11 @@ pub fn edit(store: &mut Store, a: Edit) -> Result<Value> {
     let c = &store.index().catalog;
     let n = &c.notes[c.resolve(&a.identifier)?];
     let path = safe_path(store.root(), &n.path)?;
-    let raw = fs::read_to_string(&path)?;
+    let raw = read_no_follow(&path)?;
     writable(Some(&raw), a.expected_checksum.as_deref())?;
     let (mut fields, body) = frontmatter(&raw)?;
     let header = &raw[..raw.len() - body.len()];
+    let mut strict_status = false;
     let content = || a.content.as_deref().ok_or("content required");
     let updated = match a.command.as_str() {
         "append" => format!(
@@ -518,24 +595,31 @@ pub fn edit(store: &mut Store, a: Edit) -> Result<Value> {
             format!("{header}{result}")
         }
         "set_metadata" => {
-            for (k, v) in a.metadata.ok_or("metadata required")? {
+            let metadata = a.metadata.ok_or("metadata required")?;
+            for (k, v) in metadata {
+                if k == "status" {
+                    strict_status = true;
+                }
                 if v.is_null() {
                     fields.remove(&k);
                 } else {
                     fields.insert(k, v);
                 }
             }
-            validate(&fields)?;
+            validate(&fields, strict_status)?;
             render(&fields, body)?
         }
         "delete" => {
-            fs::remove_file(path)?;
+            fs::remove_file(&path)?;
+            if let Some(parent) = path.parent() {
+                crate::sync_dir(parent)?;
+            }
             return Ok(json!({"path":n.path,"deleted":true}));
         }
         _ => return Err("unknown edit command".into()),
     };
     let (meta, _) = frontmatter(&updated)?;
-    validate(&meta)?;
+    validate(&meta, strict_status)?;
     guard(&updated, a.allow_secrets)?;
     atomic(&path, updated.as_bytes())?;
     Ok(json!({"path":n.path,"checksum":checksum(&updated)}))
@@ -579,6 +663,14 @@ pub fn context(c: &Catalog, a: Context) -> Result<Value> {
             if !(1..=3).contains(&depth) {
                 return Err("depth must be 1–3".into());
             }
+            if limit == 0 {
+                return Ok(json!({
+                    "notes": [],
+                    "relations": [],
+                    "observations": c.notes[start].observations,
+                    "truncated": true
+                }));
+            }
             let mut seen = BTreeSet::from([start]);
             let mut queue = VecDeque::from([(start, 0)]);
             let mut notes = vec![];
@@ -592,7 +684,7 @@ pub fn context(c: &Catalog, a: Context) -> Result<Value> {
                         if seen.contains(&j) {
                             continue;
                         }
-                        if seen.len() > limit {
+                        if seen.len() >= limit {
                             truncated = true;
                             continue;
                         }

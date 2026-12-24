@@ -33,36 +33,71 @@ def cli(*args):
 
 def operations(root):
     # Measure after scoring. A different directory holds each size's journal.
-    server = subprocess.Popen([BIN, "mcp", "--root", root], stdin=subprocess.PIPE,
-                              stdout=subprocess.PIPE, text=True)
-    def send(msg):
-        server.stdin.write(json.dumps(dict(jsonrpc="2.0", **msg))+"\n")
-        server.stdin.flush()
+    with subprocess.Popen(
+        [BIN, "mcp", "--root", root],
+        stdin=subprocess.PIPE,
+        stdout=subprocess.PIPE,
+        text=True,
+    ) as server:
+        def send(msg):
+            server.stdin.write(json.dumps({"jsonrpc": "2.0", **msg}) + "\n")
+            server.stdin.flush()
 
-    def call(method, params):
-        send(dict(id=1, method=method, params=params))
-        return json.loads(server.stdout.readline())["result"]
+        def call(method, params):
+            send({"id": 1, "method": method, "params": params})
+            return json.loads(server.stdout.readline())["result"]
 
-    try:
-        call("initialize", dict(protocolVersion="2025-11-25",capabilities={}, clientInfo=dict(name="bench",version="1")))
-        send(dict(method="notifications/initialized"))
-        times = []
-        mcp = []
-        kwargs = dict(name="mem_search",arguments=dict(query="fjordberry",top_k=5))
-        for i in range(31):
-            elapsed, ident = duration(lambda: cli("add","--root",root,"--text",f"fjordberry handoff {i}"))
-            times.append(elapsed)
-            elapsed, result = duration(lambda: call("tools/call", kwargs))
-            mcp.append(elapsed)
-            hits = json.loads(result["content"][0]["text"])
-            if i == 0:
-                assert hits[0]["id"] == ident.strip()
-        cold_search = [duration(lambda:cli("search","Kestrel","--json","--root",root))[0] for _ in range(7)]
-        return dict(cli_add=summarize(times),mcp_search_with_refresh=summarize(mcp),
-                    cli_search_with_startup=summarize(cold_search))
-    finally:
-        server.stdin.close()
-        assert server.wait()==0
+        succeeded = False
+        try:
+            call(
+                "initialize",
+                {
+                    "protocolVersion": "2025-11-25",
+                    "capabilities": {},
+                    "clientInfo": {"name": "bench", "version": "1"},
+                },
+            )
+            send({"method": "notifications/initialized"})
+            times = []
+            mcp = []
+            kwargs = {"name": "mem_search", "arguments": {"query": "fjordberry", "top_k": 5}}
+            for i in range(31):
+                elapsed, ident = duration(
+                    lambda idx=i: cli("add", "--root", root, "--text", f"fjordberry handoff {idx}")
+                )
+                times.append(elapsed)
+                elapsed, result = duration(lambda: call("tools/call", kwargs))
+                mcp.append(elapsed)
+                hits = json.loads(result["content"][0]["text"])
+                if i == 0:
+                    assert hits[0]["id"] == ident.strip()
+            cold_search = [
+                duration(lambda: cli("search", "Kestrel", "--json", "--root", root))[0]
+                for _ in range(7)
+            ]
+            succeeded = True
+            return {
+                "cli_add": summarize(times),
+                "mcp_search_with_refresh": summarize(mcp),
+                "cli_search_with_startup": summarize(cold_search),
+            }
+        finally:
+            if server.stdin:
+                try:
+                    server.stdin.close()
+                except BrokenPipeError:
+                    pass
+            try:
+                rc = server.wait(timeout=10)
+            except subprocess.TimeoutExpired:
+                server.kill()
+                server.wait(timeout=5)
+                raise
+            finally:
+                if server.stdout:
+                    server.stdout.close()
+            if succeeded:
+                assert rc == 0
 
 
 def main():

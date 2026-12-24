@@ -10,26 +10,75 @@ use crate::{
 use serde::{Deserialize, Serialize};
 use std::{
     collections::BTreeMap,
-    fs::{self, File, OpenOptions},
-    io::{BufRead, BufReader, BufWriter, Read, Seek, SeekFrom, Write},
+    fs::{self, File, OpenOptions, TryLockError},
+    io::{self, BufRead, BufReader, BufWriter, Read, Seek, SeekFrom, Write},
     path::{Path, PathBuf},
-    time::UNIX_EPOCH,
+    thread,
+    time::{Duration, Instant, UNIX_EPOCH},
 };
 
-type Manifest = BTreeMap<String, (u64, u128)>;
-fn stamp(path: &Path) -> Result<(u64, u128)> {
+type Stamp = (u64, u128, u64, i128);
+type Manifest = BTreeMap<String, Stamp>;
+const MAX_SNAPSHOT_BYTES: u64 = 512 << 20;
+const LOCK_TIMEOUT: Duration = Duration::from_secs(10);
+
+fn stamp(path: &Path) -> io::Result<Stamp> {
     let m = fs::metadata(path)?;
-    Ok((
-        m.len(),
-        m.modified()?.duration_since(UNIX_EPOCH)?.as_nanos(),
-    ))
+    let modified = m
+        .modified()?
+        .duration_since(UNIX_EPOCH)
+        .unwrap_or_default()
+        .as_nanos();
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::MetadataExt;
+        let ctime = i128::from(m.ctime()) * 1_000_000_000 + i128::from(m.ctime_nsec());
+        Ok((m.len(), modified, m.ino(), ctime))
+    }
+    #[cfg(not(unix))]
+    {
+        Ok((m.len(), modified, 0, 0))
+    }
 }
+
+fn open_private(path: &Path, read: bool, write: bool, create: bool) -> io::Result<File> {
+    let mut opts = OpenOptions::new();
+    opts.read(read).write(write).create(create).truncate(false);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt;
+        opts.mode(0o600)
+            .custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK);
+    }
+    let f = opts.open(path)?;
+    if !f.metadata()?.is_file() {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidInput,
+            format!("invalid regular file {}", path.display()),
+        ));
+    }
+    Ok(f)
+}
+
 fn manifest(root: &Path) -> Result<Manifest> {
     fn visit(root: &Path, dir: &Path, files: &mut Manifest) -> Result<()> {
-        for entry in fs::read_dir(dir)? {
-            let entry = entry?;
+        let entries = match fs::read_dir(dir) {
+            Ok(e) => e,
+            Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(()),
+            Err(e) => return Err(e.into()),
+        };
+        for entry in entries {
+            let entry = match entry {
+                Ok(e) => e,
+                Err(e) if e.kind() == io::ErrorKind::NotFound => continue,
+                Err(e) => return Err(e.into()),
+            };
             let path = entry.path();
-            let ty = entry.file_type()?;
+            let ty = match entry.file_type() {
+                Ok(t) => t,
+                Err(e) if e.kind() == io::ErrorKind::NotFound => continue,
+                Err(e) => return Err(e.into()),
+            };
             if entry.file_name().to_string_lossy().starts_with('.') || ty.is_symlink() {
                 continue;
             }
@@ -53,13 +102,19 @@ fn manifest(root: &Path) -> Result<Manifest> {
                         | "ndjson"
                 )
             {
-                files.insert(
-                    path.strip_prefix(root)?
-                        .to_str()
-                        .ok_or("non-UTF8 filename")?
-                        .to_owned(),
-                    stamp(&path)?,
-                );
+                match stamp(&path) {
+                    Ok(st) => {
+                        files.insert(
+                            path.strip_prefix(root)?
+                                .to_str()
+                                .ok_or("non-UTF8 filename")?
+                                .to_owned(),
+                            st,
+                        );
+                    }
+                    Err(e) if e.kind() == io::ErrorKind::NotFound => continue,
+                    Err(e) => return Err(e.into()),
+                }
             }
         }
         Ok(())
@@ -68,11 +123,22 @@ fn manifest(root: &Path) -> Result<Manifest> {
     visit(root, root, &mut files)?;
     Ok(files)
 }
-fn read_sources(root: &Path, files: &Manifest) -> Result<(Vec<Memory>, Vec<Note>)> {
+fn read_sources(root: &Path, files: &mut Manifest) -> Result<(Vec<Memory>, Vec<Note>)> {
     let mut notes = Vec::new();
     let mut docs = Vec::new();
-    for (name, &(_, ts)) in files {
-        let (records, note) = ingest::load_note(root, name, (ts / 1_000_000_000) as i64)?;
+    let mut vanished = Vec::new();
+    for (name, &(_, ts, _, _)) in files.iter() {
+        let (records, note) = match ingest::load_note(root, name, (ts / 1_000_000_000) as i64) {
+            Ok(loaded) => loaded,
+            Err(e)
+                if e.downcast_ref::<io::Error>()
+                    .is_some_and(|err| err.kind() == io::ErrorKind::NotFound) =>
+            {
+                vanished.push(name.clone());
+                continue;
+            }
+            Err(e) => return Err(e),
+        };
         let start = docs.len();
         docs.extend(records);
         if let Some(mut note) = note {
@@ -80,10 +146,14 @@ fn read_sources(root: &Path, files: &Manifest) -> Result<(Vec<Memory>, Vec<Note>
             notes.push(note);
         }
     }
+    for name in vanished {
+        files.remove(&name);
+    }
     Ok((docs, notes))
 }
 pub fn read_corpus(root: &Path) -> Result<Vec<Memory>> {
-    Ok(read_sources(root, &manifest(root)?)?.0)
+    let mut files = manifest(root)?;
+    Ok(read_sources(root, &mut files)?.0)
 }
 
 pub(crate) struct Locked {
@@ -115,23 +185,36 @@ impl Locked {
                 return Err(format!("invalid .memka/{name}").into());
             }
         }
-        let guard = OpenOptions::new()
-            .read(true)
-            .write(true)
-            .create(true)
-            .truncate(false)
-            .open(dir.join("lock"))?;
-        guard.lock()?;
+        let guard = open_private(&dir.join("lock"), true, true, true)?;
+        let deadline = Instant::now() + LOCK_TIMEOUT;
+        let mut backoff = Duration::from_millis(5);
+        loop {
+            match guard.try_lock() {
+                Ok(()) => break,
+                Err(TryLockError::WouldBlock) => {
+                    if Instant::now() >= deadline {
+                        return Err(io::Error::new(
+                            io::ErrorKind::TimedOut,
+                            "timed out waiting for .memka/lock",
+                        )
+                        .into());
+                    }
+                    thread::sleep(backoff);
+                    backoff = (backoff * 2).min(Duration::from_millis(50));
+                }
+                Err(TryLockError::Error(e)) => return Err(e.into()),
+            }
+        }
         crate::vault::recover(root)?;
         Ok(Self { dir, _guard: guard })
     }
     fn journal(&self) -> Result<File> {
-        let mut f = OpenOptions::new()
-            .create(true)
-            .truncate(false)
-            .read(true)
-            .write(true)
-            .open(self.dir.join("added.jsonl"))?;
+        let path = self.dir.join("added.jsonl");
+        let existed = path.exists();
+        let mut f = open_private(&path, true, true, true)?;
+        if !existed {
+            crate::sync_dir(&self.dir)?;
+        }
         // A killed writer can leave one unterminated line. Earlier records are immutable.
         let end = f.seek(SeekFrom::End(0))?;
         if end > 0 {
@@ -225,7 +308,7 @@ impl Snapshot {
     fn replay_tail(&mut self, locked: &Locked) -> Result<bool> {
         let mut pending = vec![];
         let offset = replay(locked.journal()?, self.offset, |m| pending.push(m))?;
-        if self.index.docs.len() + pending.len() - self.fitted_docs
+        if (self.index.docs.len() + pending.len()).saturating_sub(self.fitted_docs)
             >= (self.fitted_docs / 8).clamp(8, 512)
         {
             return Ok(true);
@@ -236,14 +319,25 @@ impl Snapshot {
         self.offset = offset;
         Ok(false)
     }
+    fn needs_rebuild(&mut self, locked: &Locked) -> bool {
+        match self.replay_tail(locked) {
+            Ok(rebuild) => rebuild,
+            Err(e) => {
+                eprintln!("memka: rebuilding snapshot after journal mismatch ({e})");
+                true
+            }
+        }
+    }
 }
-const HEADER: &[u8; 8] = b"MEMKA004";
+const HEADER: &[u8; 8] = b"MEMKA005";
 pub struct Store {
     #[cfg(target_os = "linux")]
     watch: Option<watch::Watch>,
+    #[cfg(target_os = "linux")]
+    watched: bool,
     root: PathBuf,
     snap: Snapshot,
-    generation: (u64, u128),
+    generation: Stamp,
 }
 impl Store {
     pub(crate) fn root(&self) -> &Path {
@@ -254,36 +348,99 @@ impl Store {
     }
     pub fn open(root: &Path, force: bool) -> Result<Self> {
         let locked = Locked::open(root)?;
-        Self::open_locked(root, force, &locked)
+        Self::open_locked(root, force, &locked, None)
     }
     #[cfg(target_os = "linux")]
     pub fn open_watched(root: &Path) -> Result<Self> {
         // Arm before the initial scan so concurrent rsync operations cannot be missed.
-        let watch = watch::Watch::new(root).ok();
+        let watch = watch::Watch::new(root)
+            .map_err(|e| {
+                eprintln!("memka: inotify disabled ({e}); falling back to stat scans");
+                e
+            })
+            .ok();
+        let watched = watch.is_some();
         let mut store = Self::open(root, false)?;
         store.watch = watch;
+        store.watched = watched;
         Ok(store)
     }
-    fn open_locked(root: &Path, force: bool, locked: &Locked) -> Result<Self> {
-        let files = manifest(root)?;
-        let path = locked.dir.join("index.bin");
-        let mut snap = None;
-        if !force && path.exists() {
-            let mut r = BufReader::new(File::open(&path)?);
-            let mut hdr = [0; 8];
-            r.read_exact(&mut hdr)?;
-            if &hdr == HEADER {
-                let cached: Snapshot = bincode::deserialize_from(r)?;
-                if cached.files == files {
-                    snap = Some(cached);
-                }
-            } else if &hdr != b"MEMKA002" && &hdr != b"MEMKA003" {
-                return Err("unsupported snapshot format; run memka index".into());
+    fn try_load_snapshot(path: &Path, files: &Manifest) -> Option<Snapshot> {
+        let f = match open_private(path, true, false, false) {
+            Ok(f) => f,
+            Err(e) if e.kind() == io::ErrorKind::NotFound => return None,
+            Err(e) => {
+                eprintln!("memka: rebuilding snapshot ({e})");
+                return None;
+            }
+        };
+        let len = match f.metadata() {
+            Ok(m) if m.len() <= MAX_SNAPSHOT_BYTES => m.len() as usize,
+            Ok(_) => {
+                eprintln!("memka: rebuilding oversized snapshot");
+                return None;
+            }
+            Err(e) => {
+                eprintln!("memka: rebuilding snapshot ({e})");
+                return None;
+            }
+        };
+        if len < HEADER.len() {
+            eprintln!("memka: rebuilding truncated snapshot");
+            return None;
+        }
+        let mut buf = Vec::with_capacity(len);
+        if let Err(e) = f.take(MAX_SNAPSHOT_BYTES + 1).read_to_end(&mut buf) {
+            eprintln!("memka: rebuilding snapshot ({e})");
+            return None;
+        }
+        if buf.len() as u64 > MAX_SNAPSHOT_BYTES {
+            eprintln!("memka: rebuilding oversized snapshot");
+            return None;
+        }
+        if buf.len() < HEADER.len() {
+            eprintln!("memka: rebuilding truncated snapshot");
+            return None;
+        }
+        let hdr = &buf[..HEADER.len()];
+        if hdr != HEADER {
+            if !matches!(hdr, b"MEMKA002" | b"MEMKA003" | b"MEMKA004") {
+                eprintln!("memka: rebuilding snapshot with unrecognized header");
+            }
+            return None;
+        }
+        match postcard::from_bytes::<Snapshot>(&buf[HEADER.len()..]) {
+            Ok(cached)
+                if cached.files == *files && cached.fitted_docs <= cached.index.docs.len() =>
+            {
+                Some(cached)
+            }
+            Ok(_) => None,
+            Err(e) => {
+                eprintln!("memka: rebuilding corrupt snapshot ({e})");
+                None
             }
         }
+    }
+    fn open_locked(
+        root: &Path,
+        force: bool,
+        locked: &Locked,
+        pre_manifest: Option<Manifest>,
+    ) -> Result<Self> {
+        let files = match pre_manifest {
+            Some(m) => m,
+            None => manifest(root)?,
+        };
+        let path = locked.dir.join("index.bin");
+        let snap = if force {
+            None
+        } else {
+            Self::try_load_snapshot(&path, &files)
+        };
         let snap = match snap {
             Some(mut s) => {
-                if s.replay_tail(locked)? {
+                if s.needs_rebuild(locked) {
                     Self::build(root, &path, files, locked)?
                 } else {
                     s
@@ -294,13 +451,15 @@ impl Store {
         Ok(Self {
             #[cfg(target_os = "linux")]
             watch: None,
+            #[cfg(target_os = "linux")]
+            watched: false,
             root: root.to_owned(),
             snap,
             generation: stamp(&path)?,
         })
     }
-    fn build(root: &Path, path: &Path, files: Manifest, locked: &Locked) -> Result<Snapshot> {
-        let (mut docs, notes) = read_sources(root, &files)?;
+    fn build(root: &Path, path: &Path, mut files: Manifest, locked: &Locked) -> Result<Snapshot> {
+        let (mut docs, notes) = read_sources(root, &mut files)?;
         let offset = replay(locked.journal()?, 0, |m| docs.push(m))?;
         let mut index = Index::build(docs, true);
         index.catalog = Catalog::new(notes);
@@ -311,13 +470,19 @@ impl Store {
             index,
         };
         let mut tmp = tempfile::NamedTempFile::new_in(&locked.dir)?;
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            tmp.as_file().set_permissions(fs::Permissions::from_mode(0o600))?;
+        }
         let mut w = BufWriter::new(tmp.as_file_mut());
         w.write_all(HEADER)?;
-        bincode::serialize_into(&mut w, &snap)?;
+        postcard::to_io(&snap, &mut w)?;
         w.flush()?;
         w.get_ref().sync_all()?;
         drop(w);
         tmp.persist(path)?;
+        crate::sync_dir(&locked.dir)?;
         Ok(snap)
     }
     pub fn refresh(&mut self) -> Result<()> {
@@ -326,24 +491,63 @@ impl Store {
     pub(crate) fn lock_fresh(&mut self) -> Result<Locked> {
         let locked = Locked::open(&self.root)?;
         let path = locked.dir.join("index.bin");
-        let generation_changed = stamp(&path)? != self.generation;
+        let generation_changed = match stamp(&path) {
+            Ok(st) => st != self.generation,
+            Err(e) if e.kind() == io::ErrorKind::NotFound => true,
+            Err(e) => return Err(e.into()),
+        };
         #[cfg(target_os = "linux")]
-        let watch = if let Some(watch) = self.watch.take() {
-            if !generation_changed && watch.clean() && !self.snap.replay_tail(&locked)? {
-                self.watch = Some(watch);
-                return Ok(locked);
+        let mut already_checked_journal = false;
+        #[cfg(target_os = "linux")]
+        let mut must_rebuild = false;
+        #[cfg(target_os = "linux")]
+        let watch = if self.watched {
+            if let Some(watch) = self.watch.take() {
+                if !generation_changed && watch.clean() {
+                    already_checked_journal = true;
+                    if !self.snap.needs_rebuild(&locked) {
+                        self.watch = Some(watch);
+                        return Ok(locked);
+                    }
+                    must_rebuild = true;
+                }
             }
             // Re-arm the whole tree before scanning; a sync can move entire directories.
-            watch::Watch::new(&self.root).ok()
+            match watch::Watch::new(&self.root) {
+                Ok(w) => Some(w),
+                Err(e) if e.kind() == io::ErrorKind::Unsupported => {
+                    self.watched = false;
+                    eprintln!("memka: inotify unsupported ({e}); disabling watch");
+                    None
+                }
+                Err(e) => {
+                    eprintln!("memka: inotify re-arm failed ({e}); will retry");
+                    None
+                }
+            }
         } else {
             None
         };
         let files = manifest(&self.root)?;
         if generation_changed {
-            *self = Self::open_locked(&self.root, false, &locked)?;
-        } else if files != self.snap.files || self.snap.replay_tail(&locked)? {
-            self.snap = Self::build(&self.root, &path, files, &locked)?;
-            self.generation = stamp(&path)?;
+            #[cfg(target_os = "linux")]
+            let watched = self.watched;
+            *self = Self::open_locked(&self.root, false, &locked, Some(files))?;
+            #[cfg(target_os = "linux")]
+            {
+                self.watched = watched;
+            }
+        } else {
+            #[cfg(target_os = "linux")]
+            let rebuild = must_rebuild
+                || files != self.snap.files
+                || (!already_checked_journal && self.snap.needs_rebuild(&locked));
+            #[cfg(not(target_os = "linux"))]
+            let rebuild = files != self.snap.files || self.snap.needs_rebuild(&locked);
+            if rebuild {
+                self.snap = Self::build(&self.root, &path, files, &locked)?;
+                self.generation = stamp(&path)?;
+            }
         }
         #[cfg(target_os = "linux")]
         {

@@ -1,6 +1,7 @@
 use crate::mcp::{self, McpSession};
 use memka::{Result, store::Store};
 use serde_json::{Value, json};
+use sha2::{Digest, Sha256};
 use std::{
     collections::HashMap,
     fs::File,
@@ -13,8 +14,12 @@ use std::{
 };
 
 const BODY_LIMIT: usize = 4 << 20;
+const REQUEST_TIMEOUT: Duration = Duration::from_secs(10);
+const MAX_TIMEOUT_MS: u64 = 300_000;
 const BAD: &str = "400 Bad Request";
+const UNAUTHORIZED: &str = "401 Unauthorized";
 const MISSING: &str = "404 Not Found";
+const TIMEOUT: &str = "408 Request Timeout";
 const INTERNAL: &str = "500 Internal Server Error";
 
 struct Reply {
@@ -32,7 +37,7 @@ impl Reply {
             allow: None,
         }
     }
-    fn send(self, mut stream: TcpStream) -> io::Result<()> {
+    fn send(self, mut stream: TcpStream, deadline: Instant) -> io::Result<()> {
         let body = self.body.map(|v| v.to_string()).unwrap_or_default();
         let mut headers = format!("HTTP/1.1 {}\r\nConnection: close\r\n", self.status);
         if self.status != "204 No Content" {
@@ -41,6 +46,9 @@ impl Reply {
         if !body.is_empty() {
             headers.push_str("Content-Type: application/json\r\n");
         }
+        if self.status == UNAUTHORIZED {
+            headers.push_str("WWW-Authenticate: Bearer\r\n");
+        }
         if let Some(id) = self.session {
             headers.push_str(&format!("Mcp-Session-Id: {id}\r\n"));
         }
@@ -48,13 +56,47 @@ impl Reply {
             headers.push_str(&format!("Allow: {allow}\r\n"));
         }
         headers.push_str("\r\n");
-        stream.write_all(headers.as_bytes())?;
-        stream.write_all(body.as_bytes())?;
+        write_all_deadline(&mut stream, headers.as_bytes(), deadline)?;
+        write_all_deadline(&mut stream, body.as_bytes(), deadline)?;
         stream.shutdown(Shutdown::Write)
     }
 }
 
+fn write_all_deadline(stream: &mut TcpStream, mut buf: &[u8], deadline: Instant) -> io::Result<()> {
+    while !buf.is_empty() {
+        let rem = deadline
+            .checked_duration_since(Instant::now())
+            .filter(|d| !d.is_zero())
+            .ok_or_else(|| io::Error::new(io::ErrorKind::TimedOut, "write deadline exceeded"))?;
+        stream.set_write_timeout(Some(rem))?;
+        match stream.write(buf) {
+            Ok(0) => {
+                return Err(io::Error::new(
+                    io::ErrorKind::WriteZero,
+                    "failed to write response",
+                ));
+            }
+            Ok(n) => buf = &buf[n..],
+            Err(e) if e.kind() == io::ErrorKind::Interrupted => continue,
+            Err(e) => return Err(e),
+        }
+    }
+    Ok(())
+}
+
 type HttpResult<T> = std::result::Result<T, &'static str>;
+
+fn local_host(host: &str) -> bool {
+    ["localhost", "127.0.0.1", "[::1]"].iter().any(|s| {
+        host.eq_ignore_ascii_case(s)
+            || host
+                .get(..s.len())
+                .is_some_and(|p| p.eq_ignore_ascii_case(s))
+                && host[s.len()..]
+                    .strip_prefix(':')
+                    .is_some_and(|p| p.bytes().all(|b| b.is_ascii_digit()) && p.parse::<u16>().is_ok())
+    })
+}
 
 fn local_origin(origin: &str) -> bool {
     let Some(host) = origin
@@ -63,13 +105,37 @@ fn local_origin(origin: &str) -> bool {
     else {
         return false;
     };
-    ["localhost", "127.0.0.1", "[::1]"].iter().any(|s| {
-        host == *s
-            || host
-                .strip_prefix(s)
-                .and_then(|p| p.strip_prefix(':'))
-                .is_some_and(|p| p.parse::<u16>().is_ok())
-    })
+    local_host(host)
+}
+
+fn ct_eq(a: &[u8], b: &[u8]) -> bool {
+    let da = Sha256::digest(a);
+    let db = Sha256::digest(b);
+    let mut diff = 0u8;
+    for (&x, &y) in da.iter().zip(db.iter()) {
+        diff |= x ^ y;
+    }
+    diff == 0
+}
+
+fn check_deadline(stream: &TcpStream, deadline: Instant) -> HttpResult<()> {
+    let rem = deadline
+        .checked_duration_since(Instant::now())
+        .filter(|d| !d.is_zero())
+        .ok_or(TIMEOUT)?;
+    stream.set_read_timeout(Some(rem)).map_err(|_| INTERNAL)
+}
+
+fn map_read_err(e: io::Error) -> &'static str {
+    match e.kind() {
+        io::ErrorKind::TimedOut | io::ErrorKind::WouldBlock => TIMEOUT,
+        _ => BAD,
+    }
+}
+
+struct ServerConfig {
+    loopback: bool,
+    token: Option<String>,
 }
 
 struct State {
@@ -87,7 +153,10 @@ impl State {
                 let mut bytes = [0u8; 16];
                 File::open("/dev/urandom")
                     .and_then(|mut f| f.read_exact(&mut bytes))
-                    .map_err(|_| INTERNAL)?;
+                    .map_err(|e| {
+                        eprintln!("memka: session id entropy failed: {e}");
+                        INTERNAL
+                    })?;
                 let id = format!("{:032x}", u128::from_be_bytes(bytes));
                 // Abandoned clients should neither grow memory forever nor block new clients.
                 if self.sessions.len() >= 1024
@@ -123,12 +192,18 @@ impl State {
     }
 }
 
-fn request(stream: &TcpStream, state: &Mutex<State>) -> HttpResult<Reply> {
+fn request(
+    stream: &TcpStream,
+    state: &Mutex<State>,
+    config: &ServerConfig,
+    deadline: Instant,
+) -> HttpResult<Reply> {
     let mut reader = BufReader::new(stream);
     // Limit the whole header block, including an unterminated request line.
     let mut headers = (&mut reader).take(16 * 1024);
     let mut line = String::new();
-    headers.read_line(&mut line).map_err(|_| BAD)?;
+    check_deadline(stream, deadline)?;
+    headers.read_line(&mut line).map_err(map_read_err)?;
     let mut parts = line.strip_suffix("\r\n").ok_or(BAD)?.split(' ');
     let method = parts.next().ok_or(BAD)?.to_owned();
     let path = parts.next().ok_or(BAD)?.to_owned();
@@ -139,9 +214,11 @@ fn request(stream: &TcpStream, state: &Mutex<State>) -> HttpResult<Reply> {
     let mut length = None;
     let mut session = None;
     let mut json_content = None;
+    let mut authorization = None;
     loop {
         line.clear();
-        headers.read_line(&mut line).map_err(|_| BAD)?;
+        check_deadline(stream, deadline)?;
+        headers.read_line(&mut line).map_err(map_read_err)?;
         let line = line.strip_suffix("\r\n").ok_or(BAD)?;
         if line.is_empty() {
             break;
@@ -157,6 +234,13 @@ fn request(stream: &TcpStream, state: &Mutex<State>) -> HttpResult<Reply> {
         let value = value.trim_matches([' ', '\t']);
         match name.to_ascii_lowercase().as_str() {
             "transfer-encoding" => return Err(BAD),
+            "host" if config.loopback && !local_host(value) => return Err("403 Forbidden"),
+            "authorization" => {
+                if authorization.is_some() {
+                    return Err(BAD);
+                }
+                authorization = Some(value.to_owned());
+            }
             "content-length" => {
                 if length.is_some()
                     || value.is_empty()
@@ -188,10 +272,29 @@ fn request(stream: &TcpStream, state: &Mutex<State>) -> HttpResult<Reply> {
             _ => {}
         }
     }
+    if path == "/mcp"
+        && let Some(expected) = &config.token
+    {
+        let provided = authorization
+            .as_deref()
+            .and_then(|v| {
+                let (scheme, rest) = v.split_once([' ', '\t'])?;
+                scheme
+                    .eq_ignore_ascii_case("bearer")
+                    .then(|| rest.trim_matches([' ', '\t']))
+            })
+            .unwrap_or("");
+        if !ct_eq(provided.as_bytes(), expected.as_bytes()) {
+            return Err(UNAUTHORIZED);
+        }
+    }
     match (method.as_str(), path.as_str()) {
         ("GET", "/healthz") => {
             let mut s = state.lock().map_err(|_| INTERNAL)?;
-            s.store.refresh().map_err(|_| INTERNAL)?;
+            s.store.refresh().map_err(|e| {
+                eprintln!("memka: healthz refresh failed: {e}");
+                INTERNAL
+            })?;
             Ok(Reply::new(
                 "200 OK",
                 Some(
@@ -203,8 +306,18 @@ fn request(stream: &TcpStream, state: &Mutex<State>) -> HttpResult<Reply> {
             if json_content != Some(true) {
                 return Err("415 Unsupported Media Type");
             }
-            let mut body = vec![0; length.ok_or(BAD)?];
-            reader.read_exact(&mut body).map_err(|_| BAD)?;
+            let total = length.ok_or(BAD)?;
+            let mut body = vec![0; total];
+            let mut read = 0;
+            while read < total {
+                check_deadline(stream, deadline)?;
+                match reader.read(&mut body[read..]) {
+                    Ok(0) => return Err(BAD),
+                    Ok(n) => read += n,
+                    Err(e) if e.kind() == io::ErrorKind::Interrupted => continue,
+                    Err(e) => return Err(map_read_err(e)),
+                }
+            }
             let Ok(req) = serde_json::from_slice(&body) else {
                 return Ok(Reply::new(BAD, Some(mcp::parse_error())));
             };
@@ -233,7 +346,62 @@ fn request(stream: &TcpStream, state: &Mutex<State>) -> HttpResult<Reply> {
     }
 }
 
+fn parse_timeout_env() -> Result<Duration> {
+    match std::env::var("MEMKA_HTTP_TIMEOUT_MS") {
+        Err(std::env::VarError::NotPresent) => Ok(REQUEST_TIMEOUT),
+        Err(e) => Err(format!("invalid MEMKA_HTTP_TIMEOUT_MS: {e}").into()),
+        Ok(raw) => {
+            let ms: u64 = raw
+                .parse()
+                .map_err(|_| format!("MEMKA_HTTP_TIMEOUT_MS must be an integer 1..={MAX_TIMEOUT_MS}"))?;
+            if !(1..=MAX_TIMEOUT_MS).contains(&ms) {
+                return Err(format!(
+                    "MEMKA_HTTP_TIMEOUT_MS must be in 1..={MAX_TIMEOUT_MS}, got {ms}"
+                )
+                .into());
+            }
+            Ok(Duration::from_millis(ms))
+        }
+    }
+}
+
+fn parse_token_env() -> Result<Option<String>> {
+    match std::env::var("MEMKA_TOKEN") {
+        Err(std::env::VarError::NotPresent) => Ok(None),
+        Err(e) => Err(format!("invalid MEMKA_TOKEN: {e}").into()),
+        Ok(raw) if raw.is_empty() => Ok(None),
+        Ok(raw) => {
+            if raw != raw.trim() || raw.bytes().any(|b| b < 0x21 || b == 0x7f) {
+                return Err(
+                    "MEMKA_TOKEN must not contain whitespace or control characters".into(),
+                );
+            }
+            Ok(Some(raw))
+        }
+    }
+}
+
+fn recover_poisoned(state: &Mutex<State>, reopen: impl FnOnce() -> Result<Store>) {
+    if let Err(poisoned) = state.lock() {
+        let mut guard = poisoned.into_inner();
+        match std::panic::catch_unwind(std::panic::AssertUnwindSafe(reopen)) {
+            Ok(Ok(fresh)) => {
+                guard.store = fresh;
+                state.clear_poison();
+            }
+            Ok(Err(e)) => {
+                eprintln!("memka: store reopen failed after panic (staying poisoned): {e}");
+            }
+            Err(_) => {
+                eprintln!("memka: store reopen panicked during recovery (staying poisoned)");
+            }
+        }
+    }
+}
+
 pub fn serve(root: &Path, bind: &str) -> Result<()> {
+    let timeout = parse_timeout_env()?;
+    let token = parse_token_env()?;
     #[cfg(target_os = "linux")]
     let store = Store::open_watched(root)?;
     #[cfg(not(target_os = "linux"))]
@@ -243,7 +411,15 @@ pub fn serve(root: &Path, bind: &str) -> Result<()> {
         sessions: HashMap::new(),
     });
     let listener = TcpListener::bind(bind)?;
-    eprintln!("memka listening on {}", listener.local_addr()?);
+    let addr = listener.local_addr()?;
+    let config = ServerConfig {
+        loopback: addr.ip().is_loopback(),
+        token,
+    };
+    if !config.loopback && config.token.is_none() {
+        eprintln!("memka: warning: listening on non-loopback {addr} without MEMKA_TOKEN");
+    }
+    eprintln!("memka listening on {addr}");
     thread::scope(|scope| {
         for _ in 0..8 {
             scope.spawn(|| {
@@ -256,20 +432,76 @@ pub fn serve(root: &Path, bind: &str) -> Result<()> {
                             continue;
                         }
                     };
-                    let timeout = Some(Duration::from_secs(10));
-                    if stream
-                        .set_read_timeout(timeout)
-                        .and_then(|()| stream.set_write_timeout(timeout))
-                        .is_err()
+                    let deadline = Instant::now() + timeout;
+                    if let Err(e) = stream
+                        .set_read_timeout(Some(timeout))
+                        .and_then(|()| stream.set_write_timeout(Some(timeout)))
                     {
+                        eprintln!("memka: set_timeout: {e}");
                         continue;
                     }
-                    let reply =
-                        request(&stream, &state).unwrap_or_else(|status| Reply::new(status, None));
-                    let _ = reply.send(stream);
+                    let reply = match std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                        request(&stream, &state, &config, deadline)
+                    })) {
+                        Ok(Ok(reply)) => reply,
+                        Ok(Err(status)) => Reply::new(status, None),
+                        Err(_) => {
+                            eprintln!("memka: recovered from worker panic");
+                            recover_poisoned(&state, || {
+                                #[cfg(target_os = "linux")]
+                                {
+                                    Store::open_watched(root)
+                                }
+                                #[cfg(not(target_os = "linux"))]
+                                {
+                                    Store::open(root, false)
+                                }
+                            });
+                            Reply::new(INTERNAL, None)
+                        }
+                    };
+                    // Ensure error replies (including 408) get a short bounded write window while
+                    // still enforcing a strict wall-clock deadline against slow readers.
+                    let write_deadline = deadline.max(Instant::now() + timeout.min(Duration::from_secs(2)));
+                    let _ = reply.send(stream, write_deadline);
                 }
             });
         }
     });
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn ct_eq_and_local_host_edge_cases() {
+        assert!(ct_eq(b"secret", b"secret"));
+        assert!(!ct_eq(b"secret", b"secre"));
+        assert!(!ct_eq(b"secret", b"secret1"));
+        assert!(!ct_eq(b"secret", b"secreu"));
+        assert!(local_host("localhost:8001"));
+        assert!(!local_host("localhost:+80"));
+        assert!(!local_host("127.0.0.1:+8000"));
+    }
+
+    #[test]
+    fn recover_poisoned_keeps_poison_when_reopen_fails() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = Store::open(dir.path(), false).unwrap();
+        let state = Mutex::new(State {
+            store,
+            sessions: HashMap::new(),
+        });
+        let _ = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            let _g = state.lock().unwrap();
+            panic!("simulated worker panic");
+        }));
+        assert!(state.is_poisoned());
+        recover_poisoned(&state, || Err("reopen failed".into()));
+        assert!(state.is_poisoned());
+        recover_poisoned(&state, || Store::open(dir.path(), false));
+        assert!(!state.is_poisoned());
+    }
 }

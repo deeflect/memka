@@ -17,7 +17,9 @@ def read(name, sha):
     path = ROOT / ".local" / "model" / name
     if not path.exists():
         path.parent.mkdir(parents=True, exist_ok=True)
-        with urllib.request.urlopen(f"https://huggingface.co/{MODEL}/resolve/{REV}/{name}") as r:
+        with urllib.request.urlopen(
+            f"https://huggingface.co/{MODEL}/resolve/{REV}/{name}", timeout=60
+        ) as r:
             data = r.read()
     else:
         data = path.read_bytes()

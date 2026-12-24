@@ -333,6 +333,151 @@ fn credential_families_and_boundaries() {
         )
         .is_ok()
     );
+    // Case-insensitive Bearer, repeated horizontal whitespace, and base64 chars (+ / =)
+    for fixture in [
+        format!("bearer {}", "a".repeat(24)),
+        format!("BEARER  {}", "b".repeat(24)),
+        format!("Bearer\t{}", "c".repeat(24)),
+        "Bearer abcd+efgh/ijkl=mnop12345678".into(),
+    ] {
+        assert_eq!(
+            code(vault::guard(&fixture, false).unwrap_err()),
+            "secret_detected"
+        );
+    }
+}
+
+#[test]
+fn hardening_regressions_vault_and_notes() -> Result<()> {
+    let dir = tempfile::tempdir()?;
+    let root = dir.path();
+    let mut s = Store::open(root, false)?;
+
+    // 1. Whitespace filename stem with supersedes must return invalid_path, never panic
+    write(&mut s, json!({"path":"ops/old.md","content":"old body"}))?;
+    assert_eq!(
+        code(
+            write(
+                &mut s,
+                json!({"path":"ops/ .md","content":"new body","supersedes":"ops/old.md"})
+            )
+            .unwrap_err()
+        ),
+        "invalid_path"
+    );
+
+    // 2. Two-entry pending.json conflict must NOT write entry 0 before failing on entry 1
+    let bad_pending = json!([
+        {"path":"ops/partial.md","before":null,"content":"should not be created"},
+        {"path":"ops/old.md","before":"stale-checksum","content":"overwritten"}
+    ]);
+    fs::write(root.join(".memka/pending.json"), bad_pending.to_string())?;
+    assert_eq!(code(Store::open(root, false).err().unwrap()), "conflict");
+    assert!(!root.join("ops/partial.md").exists());
+    fs::remove_file(root.join(".memka/pending.json"))?;
+
+    // 3. Heading ending in '#' (## C#) must match "C#" and not "C"
+    write(
+        &mut s,
+        json!({"path":"lang/notes.md","content":"## C#\nUse spans.\n## Other\nDone."}),
+    )?;
+    let csharp = read(
+        &mut s,
+        json!({"identifier":"lang/notes.md","section":"C#"}),
+    );
+    assert_eq!(csharp["content"], "Use spans.\n");
+    assert!(
+        vault::read(
+            &mut s,
+            serde_json::from_value(json!({"identifier":"lang/notes.md","section":"C"}))?
+        )
+        .is_err()
+    );
+
+    // 4. Existing note with locked: null, bm_parse_semantics: null, status: draft remains editable
+    fs::write(
+        root.join("lang/draft.md"),
+        "---\ntitle: Draft\nlocked: null\nbm_parse_semantics: null\nstatus: draft\ntags: [2026, ops]\n---\nBody",
+    )?;
+    edit(
+        &mut s,
+        json!({"identifier":"lang/draft.md","command":"append","content":"More"}),
+    )?;
+    let draft = read(&mut s, json!({"identifier":"lang/draft.md"}));
+    assert!(draft["content"].as_str().unwrap().contains("More"));
+    assert_eq!(draft["tags"], json!(["2026", "ops"]));
+    // mem_write without status preserves inherited legacy status; explicit invalid status still fails
+    write(&mut s, json!({"path":"lang/draft.md","content":"Rewritten body"}))?;
+    assert_eq!(
+        read(&mut s, json!({"identifier":"lang/draft.md"}))["status"],
+        "draft"
+    );
+    assert_eq!(
+        code(
+            write(
+                &mut s,
+                json!({"path":"lang/draft.md","content":"Bad status","status":"draft"})
+            )
+            .unwrap_err()
+        ),
+        "invalid_status"
+    );
+
+    // 5. Note::parse: leading code fence comment skipped for title, inline ```code``` does not open fence,
+    //    link with title attribute resolves, empty string tags filtered
+    let parsed = note(
+        "lang/parsed.md",
+        "---\ntags: \"ops, , api\"\n---\n```sh\n# not a title\n```\n# \n# Actual Title\n```inline```\n- [decision] keep [Spec](notes.md \"Design Spec\")",
+    );
+    assert_eq!(parsed.title, "Actual Title");
+    assert_eq!(parsed.tags, ["ops", "api"]);
+    assert_eq!(parsed.observations.len(), 1);
+    assert!(parsed.links.iter().any(|l| l.target == "notes.md" && l.relative));
+
+    // 6. vault::context graph limit=0, limit=1, limit=2, command="projects", invalid depth
+    for (p, body) in [
+        ("g/a.md", "# GA\n[[GB]]"),
+        ("g/b.md", "# GB\n[[GC]]"),
+        ("g/c.md", "# GC\n[[GD]]"),
+        ("g/d.md", "# GD"),
+    ] {
+        let full = root.join(p);
+        fs::create_dir_all(full.parent().unwrap())?;
+        fs::write(full, body)?;
+    }
+    s.refresh()?;
+    let cat = &s.index().catalog;
+    let lim0 = vault::context(cat, serde_json::from_value(json!({"identifier":"GA","limit":0}))?)?;
+    assert_eq!(lim0["notes"].as_array().unwrap().len(), 0);
+    assert_eq!(lim0["truncated"], true);
+    let lim1 = vault::context(cat, serde_json::from_value(json!({"identifier":"GA","limit":1}))?)?;
+    assert_eq!(lim1["notes"].as_array().unwrap().len(), 1);
+    assert_eq!(lim1["truncated"], true);
+    let lim2 = vault::context(
+        cat,
+        serde_json::from_value(json!({"identifier":"GA","depth":3,"limit":2}))?,
+    )?;
+    assert_eq!(lim2["notes"].as_array().unwrap().len(), 2);
+    assert_eq!(lim2["truncated"], true);
+    let projects = vault::context(cat, serde_json::from_value(json!({"command":"projects"}))?)?;
+    assert!(projects["g"].as_u64().unwrap() >= 4);
+    assert!(
+        vault::context(cat, serde_json::from_value(json!({"identifier":"GA","depth":0}))?).is_err()
+    );
+    assert!(
+        vault::context(cat, serde_json::from_value(json!({"identifier":"GA","depth":4}))?).is_err()
+    );
+
+    // 7. vault::read max_tokens slices UTF-8 safely
+    write(&mut s, json!({"path":"lang/emoji.md","content":"hello 🥥 world"}))?;
+    let bounded = read(
+        &mut s,
+        json!({"identifier":"lang/emoji.md","max_tokens":4}),
+    );
+    assert_eq!(bounded["truncated"], true);
+    assert!(bounded["content"].as_str().unwrap().len() <= 16);
+
+    Ok(())
 }
 
 #[test]

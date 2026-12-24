@@ -6,11 +6,11 @@ use memka::{
     store::{Store, append_checked},
 };
 use std::{
-    io::{self, BufRead, Write},
+    io::{self, Write},
     path::PathBuf,
 };
 
-const USAGE: &str = "memka index <dir>\nmemka add --text TEXT [--tag TAG]... [--source SOURCE] [--allow-secrets] [--root DIR]\nmemka search QUERY [--top-k N] [--budget-tokens N] [--half-life-days DAYS] [--project PROJECT] [--note-type TYPE] [--include-superseded] [--json] [--root DIR]\nmemka hint PROMPT|--stdin [--cwd DIR] [--budget-bytes N] [--root DIR]\nmemka mcp --root DIR\nmemka serve --root DIR [--bind 127.0.0.1:8001]";
+const USAGE: &str = "memka index <dir> | --root DIR\nmemka add --text TEXT [--tag TAG]... [--source SOURCE] [--allow-secrets] [--root DIR]\nmemka search QUERY [--top-k N] [--budget-tokens N] [--half-life-days DAYS] [--project PROJECT] [--note-type TYPE] [--include-superseded] [--json] [--root DIR]\nmemka hint PROMPT|--stdin [--cwd DIR] [--budget-bytes N] [--root DIR]  (--stdin: JSON string per line, or null to refresh)\nmemka mcp [--root DIR]\nmemka serve --root DIR [--bind 127.0.0.1:8001]\nmemka --version | --notice | --help";
 fn days(value: f64) -> Result<f64> {
     if value.is_finite() && value > 0. {
         Ok(value)
@@ -115,9 +115,17 @@ fn run() -> Result<()> {
             let mut s = Store::open(&root, false)?;
             let query = query.unwrap();
             if query == "--stdin" {
+                let mut stdin = io::stdin().lock();
                 let mut stdout = io::stdout().lock();
-                for line in io::stdin().lock().lines() {
-                    let prompt: Option<String> = serde_json::from_str(&line?)?;
+                let mut buf = Vec::new();
+                while let Some(status) =
+                    mcp::read_bounded_line(&mut stdin, &mut buf, mcp::LINE_LIMIT)?
+                {
+                    let line = match status {
+                        Ok(()) => std::str::from_utf8(&buf)?,
+                        Err(()) => return Err("stdin line exceeds 4 MiB limit".into()),
+                    };
+                    let prompt: Option<String> = serde_json::from_str(line)?;
                     let hint = if let Some(prompt) = prompt {
                         s.index().hint(&prompt, cwd.as_deref(), bytes)
                     } else {

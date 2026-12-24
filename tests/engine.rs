@@ -278,3 +278,101 @@ fn unseen_synonym_search_survives_upgrade_and_journal_replay() {
         "A locomotive pulled freight."
     );
 }
+
+#[test]
+fn corrupt_or_deleted_snapshot_rebuilds_cleanly() {
+    let d = Dir::new();
+    fs::write(d.0.join("a.md"), "# Quartz crystal").unwrap();
+    append(&d.0, "Amber resin".into(), vec![], None).unwrap();
+    let mut s = Store::open(&d.0, false).unwrap();
+    assert_eq!(s.index().docs.len(), 2);
+
+    let snap = d.0.join(".memka/index.bin");
+    for corrupt in [
+        &b""[..],
+        &b"MEMKA"[..],
+        &b"MEMKA005bad-payload"[..],
+        &b"MEMKA999"[..],
+    ] {
+        fs::write(&snap, corrupt).unwrap();
+        let reopened = Store::open(&d.0, false).unwrap();
+        assert_eq!(reopened.index().docs.len(), 2);
+    }
+
+    fs::remove_file(&snap).unwrap();
+    s.refresh().unwrap();
+    assert!(snap.exists());
+    assert_eq!(s.index().docs.len(), 2);
+
+    // Resident Store must recover cleanly if added.jsonl is externally truncated below offset
+    append(&d.0, "Extra entry".into(), vec![], None).unwrap();
+    s.refresh().unwrap();
+    assert_eq!(s.index().docs.len(), 3);
+    fs::write(d.0.join(".memka/added.jsonl"), "").unwrap();
+    s.refresh().unwrap();
+    assert_eq!(s.index().docs.len(), 1);
+
+    // ingest::load_note rejects path traversal and absolute paths
+    assert!(memka::ingest::load_note(&d.0, "../escape.md", 0).is_err());
+    assert!(memka::ingest::load_note(&d.0, "/etc/passwd", 0).is_err());
+}
+
+#[test]
+fn extensionless_format_names_and_fence_parity() {
+    let d = Dir::new();
+    fs::write(d.0.join("jsonl"), "plain text inside file named jsonl").unwrap();
+    fs::write(d.0.join("md"), "plain text inside file named md").unwrap();
+    // Non-ASCII NBSP after closing fence must leave fence open in both ingest and Note::parse
+    fs::write(
+        d.0.join("fence.md"),
+        "Intro\n```\ncode\n```\u{00a0}\n# Still inside fence\n",
+    )
+    .unwrap();
+    let docs = read_corpus(&d.0).unwrap();
+    assert!(docs.iter().any(|m| m.source == "jsonl"));
+    assert!(docs.iter().any(|m| m.source == "md"));
+    let fence_docs: Vec<_> = docs.iter().filter(|m| m.source == "fence.md").collect();
+    assert_eq!(fence_docs.len(), 1);
+}
+
+#[cfg(unix)]
+#[test]
+fn unix_inode_change_permissions_and_symlink_guards() {
+    use std::os::unix::fs::{PermissionsExt, symlink};
+
+    let d = Dir::new();
+    let memka_dir = d.0.join(".memka");
+    fs::create_dir(&memka_dir).unwrap();
+    fs::set_permissions(&memka_dir, fs::Permissions::from_mode(0o755)).unwrap();
+    fs::write(d.0.join("note.md"), "alpha").unwrap();
+    let mut s = Store::open(&d.0, false).unwrap();
+    append(&d.0, "private journal entry".into(), vec![], None).unwrap();
+
+    // Private .memka files get 0o600 even when .memka pre-existed with 0o755
+    for name in ["lock", "added.jsonl", "index.bin"] {
+        let mode = fs::metadata(memka_dir.join(name)).unwrap().permissions().mode();
+        assert_eq!(mode & 0o077, 0, ".memka/{name} leaked group/other permissions");
+    }
+
+    // Same-length atomic replacement (new inode) with identical mtime must trigger refresh
+    let orig_mtime = fs::metadata(d.0.join("note.md")).unwrap().modified().unwrap();
+    let tmp = d.0.join(".swap");
+    fs::write(&tmp, "omega").unwrap();
+    fs::File::options()
+        .write(true)
+        .open(&tmp)
+        .unwrap()
+        .set_modified(orig_mtime)
+        .unwrap();
+    fs::rename(&tmp, d.0.join("note.md")).unwrap();
+    s.refresh().unwrap();
+    assert_eq!(first(&s, "omega"), "omega");
+
+    // Symlinked .memka/added.jsonl must be rejected without touching the target
+    let outside = d.0.join("outside.txt");
+    fs::write(&outside, "untouched").unwrap();
+    fs::remove_file(memka_dir.join("added.jsonl")).unwrap();
+    symlink(&outside, memka_dir.join("added.jsonl")).unwrap();
+    assert!(Store::open(&d.0, false).is_err());
+    assert_eq!(fs::read_to_string(&outside).unwrap(), "untouched");
+}

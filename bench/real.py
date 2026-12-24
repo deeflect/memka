@@ -1,4 +1,5 @@
 """Compare the installed local Basic Memory and Memka on disposable vault copies."""
+import contextlib
 import json
 import os
 from pathlib import Path
@@ -24,9 +25,29 @@ def request(server, method, params):
     raise RuntimeError("MCP server closed its output")
 
 
+def close_child(server, succeeded):
+    if server.stdin:
+        try:
+            server.stdin.close()
+        except BrokenPipeError:
+            pass
+    try:
+        rc = server.wait(timeout=10)
+    except subprocess.TimeoutExpired:
+        server.kill()
+        server.wait(timeout=5)
+        raise
+    finally:
+        if server.stdout:
+            server.stdout.close()
+    if succeeded:
+        assert rc == 0
+
+
 def measure_mcp(command, env, queries, tool, args, working):
     with subprocess.Popen(command, text=True, env=env, cwd=working,
                           stdin=subprocess.PIPE, stdout=subprocess.PIPE) as server:
+        succeeded = False
         try:
             request(server, "initialize", dict(protocolVersion="2025-11-25", capabilities={},
                                                clientInfo=dict(name="bench", version="1")))
@@ -36,15 +57,21 @@ def measure_mcp(command, env, queries, tool, args, working):
             samples = []
             for rep in range(6):
                 for query in queries:
-                    elapsed, (result, _) = duration(lambda: request(server, "tools/call", dict(
-                        name=tool, arguments=dict(query=query, **args))))
+                    elapsed, (result, _) = duration(
+                        lambda q=query: request(
+                            server,
+                            "tools/call",
+                            {"name": tool, "arguments": {"query": q, **args}},
+                        )
+                    )
                     assert result["content"] and not result.get("isError")
                     if rep:
                         samples.append(elapsed)
+            succeeded = True
             return dict(tools_list_bytes=size, warm_mcp_search_p50_ms=statistics.median(samples),
                         mcp_samples=len(samples))
         finally:
-            server.stdin.close()
+            close_child(server, succeeded)
 
 
 def measure_hint(vault, queries):
@@ -52,23 +79,29 @@ def measure_hint(vault, queries):
     fresh = []
     for _ in range(5):
         for query in queries:
-            elapsed, output = duration(lambda: subprocess.check_output([*cmd[:2], query, *cmd[2:]]))
+            elapsed, output = duration(
+                lambda q=query: subprocess.check_output([*cmd[:2], q, *cmd[2:]])
+            )
             assert 0 < len(output) <= 600
             fresh.append(elapsed)
     with subprocess.Popen([*cmd[:2], "--stdin", *cmd[2:]], text=True,
                           stdin=subprocess.PIPE, stdout=subprocess.PIPE) as server:
-        samples = []
-        for rep in range(32):
-            for query in queries:
-                start = time.perf_counter_ns()
-                server.stdin.write(json.dumps(query) + "\n")
-                server.stdin.flush()
-                output = json.loads(server.stdout.readline())
-                elapsed = (time.perf_counter_ns() - start) / 1e6
-                assert 0 < len(output.encode()) <= 600
-                if rep:
-                    samples.append(elapsed)
-        server.stdin.close()
+        succeeded = False
+        try:
+            samples = []
+            for rep in range(32):
+                for query in queries:
+                    start = time.perf_counter_ns()
+                    server.stdin.write(json.dumps(query) + "\n")
+                    server.stdin.flush()
+                    output = json.loads(server.stdout.readline())
+                    elapsed = (time.perf_counter_ns() - start) / 1e6
+                    assert 0 < len(output.encode()) <= 600
+                    if rep:
+                        samples.append(elapsed)
+            succeeded = True
+        finally:
+            close_child(server, succeeded)
     return dict(cli_hint_p50_ms=statistics.median(fresh),
                 resident_hint_roundtrip_p50_ms=statistics.median(samples))
 
@@ -95,7 +128,7 @@ def compare(source, tmp):
     pop.update(measure_mcp([BIN, "mcp", "--root", vault], env, queries, "mem_search", {"top_k": 10}, tmp))
     pop.update(measure_hint(vault, queries))
     pop["binary_bytes"] = BIN.stat().st_size
-    with sqlite3.connect(f"file:{state}/memory.db?mode=ro", uri=True) as db:
+    with contextlib.closing(sqlite3.connect(f"file:{state}/memory.db?mode=ro", uri=True)) as db:
         for key, table in [("notes", "entity"), ("observations", "observation"),
                            ("resolved_edges", "relation where to_id is not null")]:
             base[key] = db.execute(f"select count(*) from {table}").fetchone()[0]

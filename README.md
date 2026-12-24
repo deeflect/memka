@@ -10,7 +10,7 @@
 
 <p align="center">
   <strong>Local Markdown memory for coding agents.</strong><br>
-  3.4 MiB Rust binary · 0.146 ms POPCNT search · 5 MCP tools (2.5 KB schema) · Zero GPUs · Apache-2.0
+  3.48 MB (3.32 MiB) Rust binary · 0.146 ms POPCNT search · 5 MCP tools (2.5 KB schema) · Zero GPUs · Apache-2.0
 </p>
 
 <p align="center">
@@ -26,7 +26,7 @@
   </a>
 </p>
 
-Memka is a 3.4 MiB Rust CLI and MCP server for local Markdown memory for coding agents like Claude Code, Codex, Cursor, and Antigravity. It stores memory as plain `.md` files with `[[wikilinks]]` and works offline with zero GPUs, zero vector databases, zero Python, and zero API keys. It exposes 5 MCP tools in a 2.5 KB schema, compared with 12 tools and 40.5 KB elsewhere.
+Memka is a 3.48 MB (3.32 MiB) Rust CLI and MCP server for local Markdown memory for coding agents like Claude Code, Codex, Cursor, and Antigravity. It stores memory as plain `.md` files with `[[wikilinks]]` and works offline with zero GPUs, zero vector databases, zero Python, and zero API keys. It exposes 5 MCP tools in a 2.5 KB schema, compared with 12 tools and 40.5 KB elsewhere.
 
 ---
 
@@ -42,12 +42,12 @@ I built Memka because local agent memory stacks had grown to 409–514 MB. A col
 
 | Metric | Memka | Basic Memory (measured) | Difference |
 | :--- | :--- | :--- | :--- |
-| **Install footprint** | **3.4 MiB** | 409–514 MB | **117× smaller** |
-| **Static Docker image** | **3.85 MB** (`FROM scratch`) | Multi-hundred MB Python | Zero OS layer |
-| **Warm search (raw p50)** | **0.114 ms local / 0.146 ms HTTP** | — | Sub-millisecond |
+| **Install footprint** | **3.48 MB (3.32 MiB)** | 409–514 MB | **117× smaller** |
+| **Static Docker image** | **3.85 MB** (`FROM scratch`, `docker image ls`) | Multi-hundred MB Python | Zero OS layer |
+| **Warm search (raw p50)** | **0.114 ms local / 0.146 ms HTTP** (`tests/http.rs`) | — | Sub-millisecond |
 | **Warm search (stdio MCP p50)** | **2.02 ms** | 56.94 ms | **28× faster** |
 | **Cold vault reindex (601 notes)** | **0.194 s** | 121.69 s | **628× faster** |
-| **MCP `tools/list` schema** | **2,582 B (5 tools)** | 40,527 B (12 tools) | **15.7× smaller** |
+| **MCP `tools/list` schema** | **2,582 B (5 tools)** | 40,527 B (12 tools, `tools/list`) | **15.7× smaller** |
 | **Index on disk** | **9.73 MB** | 38.93 MB (SQLite + WAL) | **4× smaller** |
 | **License** | **Apache-2.0** | AGPL-3.0 | Permissive |
 
@@ -63,7 +63,11 @@ Requires Rust 1.89+ to build from source, or grab a prebuilt binary from [Releas
 cargo install memka
 ```
 
-Or install from source / grab a prebuilt binary from [Releases](https://github.com/deeflect/memka/releases).
+Or build from a local checkout:
+
+```sh
+cargo install --path .
+```
 
 Index any folder of Markdown notes (Obsidian, Basic Memory, or plain `.md` files) and search right away:
 
@@ -77,12 +81,13 @@ memka mcp --root ~/notes
 
 ```sh
 docker run -d --name memka --restart unless-stopped \
+  --user "$(id -u):$(id -g)" \
   -p 127.0.0.1:8001:8000 \
   -v "$VAULT:/data" \
   ghcr.io/deeflect/memka:latest
 ```
 
-Streamable HTTP MCP listens at `http://127.0.0.1:8001/mcp` (`GET /healthz` returns live note count and version). Bind to `127.0.0.1` and put Tailscale Serve or a private proxy in front for remote agents.
+Streamable HTTP MCP listens at `http://127.0.0.1:8001/mcp` (`GET /healthz` returns live note count and version). The container runs as non-root UID `65532` by default; pass `--user "$(id -u):$(id -g)"` when bind-mounting a host-owned vault. Set `MEMKA_TOKEN=<secret>` to require `Authorization: Bearer <secret>` on `/mcp` (and optionally `MEMKA_HTTP_TIMEOUT_MS` in `1..=300000`, default `10000`). Bind to `127.0.0.1` behind Tailscale Serve or a private proxy for remote agents (if proxying to `127.0.0.1`, rewrite `Host` to `localhost` or `127.0.0.1:<port>`).
 
 ---
 
@@ -150,9 +155,9 @@ Full parameter schemas and CLI reference (`index`, `add`, `search`, `hint --stdi
 
 Memka indexes plain Markdown and resolves `[[wikilinks]]` into a one-hop graph. Search combines **512-bit POPCNT Hamming signatures**, **BM25+**, and **corpus-fitted SVD** for private project jargon, backed by a baked **4-bit English WordPiece lexicon** of 26,503 tokens. The result is local retrieval without a vector database, ONNX download, or API call. Both the CLI and MCP server live in the same executable.
 
-- **Formats:** Markdown with YAML frontmatter, plain Markdown headings, plain text/email paragraphs, and JSONL/NDJSON records.
-- **Freshness:** Verifies source mtimes/sizes on each operation (with `inotify` on Linux) and keeps an atomic snapshot plus append-only `added.jsonl` journal inside `.memka/`. Back up `.memka/added.jsonl` alongside your `.md` files if you use `memka add`.
-- **Hooks:** `memka hint --stdin --root DIR` keeps one snapshot resident and emits budgeted decision/gotcha hints in **0.22 ms p50**.
+- **Formats:** Markdown with YAML frontmatter (indexed as one note document), plain Markdown split by headings, plain text/email paragraphs, and JSONL/NDJSON records (`{"id", "ts", "text", "tags"?, "source"?}` with unique IDs per file; `ts` accepts Unix seconds, RFC 3339, or `YYYY-MM-DD`). Allowed extensions: extensionless UTF-8, `.md`, `.markdown`, `.txt`, `.eml`, `.email`, `.briefing`, `.log`, `.jsonl`, `.ndjson`. Dotfiles, dot-directories, and symlinks are skipped.
+- **Freshness:** Verifies source mtimes/sizes/inodes on each operation (with `inotify` in `memka serve` on Linux local filesystems) and keeps an atomic snapshot plus append-only `added.jsonl` journal inside `.memka/`. Back up `.memka/added.jsonl` alongside your `.md` files if you use `memka add`.
+- **Hooks:** `memka hint --stdin --root DIR` keeps one snapshot resident and reads one JSON line per turn — a JSON string (`"your prompt"`) returns a JSON-encoded hint string in **0.22 ms p50**, and JSON `null` refreshes the store and replies `""`.
 
 ---
 
@@ -162,7 +167,7 @@ Memka indexes plain Markdown and resolves `[[wikilinks]]` into a one-hop graph. 
 cargo test --release
 ```
 
-To regenerate the embedded 4-bit WordPiece lexicon from pinned upstream files (requires Python 3 + NumPy):
+To regenerate the embedded 4-bit WordPiece lexicon from pinned upstream files (requires Python 3 + NumPy and network access to Hugging Face unless `.local/model/tokenizer.json` and `.local/model/model.safetensors` are already cached):
 
 ```sh
 python3 tools/build_lexicon.py

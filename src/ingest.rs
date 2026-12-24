@@ -1,7 +1,12 @@
 use crate::Result;
 use chrono::{DateTime, NaiveDate};
+use rustc_hash::FxHashSet;
 use serde::{Deserialize, Serialize};
-use std::path::Path;
+use std::{
+    fs::{File, OpenOptions},
+    io::{self, BufRead, BufReader, Read},
+    path::{Component, Path},
+};
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct Memory {
@@ -21,16 +26,7 @@ enum Timestamp {
 fn epoch(ts: Timestamp) -> Result<i64> {
     match ts {
         Timestamp::Seconds(s) => Ok(s),
-        Timestamp::Iso(s) => {
-            if let Ok(d) = DateTime::parse_from_rfc3339(&s) {
-                return Ok(d.timestamp());
-            }
-            Ok(NaiveDate::parse_from_str(&s, "%Y-%m-%d")?
-                .and_hms_opt(0, 0, 0)
-                .unwrap()
-                .and_utc()
-                .timestamp())
-        }
+        Timestamp::Iso(s) => crate::parse_timestamp(&s),
     }
 }
 
@@ -44,8 +40,36 @@ struct Record {
     source: Option<String>,
 }
 
-pub fn load(root: &Path, relative: &str, modified: i64) -> Result<Vec<Memory>> {
-    Ok(load_note(root, relative, modified)?.0)
+fn open_source(root: &Path, relative: &str) -> Result<File> {
+    let rel = Path::new(relative);
+    if relative.is_empty()
+        || rel
+            .components()
+            .any(|c| !matches!(c, Component::Normal(_)))
+    {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidInput,
+            format!("invalid relative source path: {relative}"),
+        )
+        .into());
+    }
+    let full = root.join(rel);
+    let mut opts = OpenOptions::new();
+    opts.read(true);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt;
+        opts.custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK);
+    }
+    let f = opts.open(&full)?;
+    if !f.metadata()?.is_file() {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidInput,
+            format!("not a regular file: {relative}"),
+        )
+        .into());
+    }
+    Ok(f)
 }
 
 pub fn load_note(
@@ -53,32 +77,24 @@ pub fn load_note(
     relative: &str,
     modified: i64,
 ) -> Result<(Vec<Memory>, Option<crate::notes::Note>)> {
-    let bytes = std::fs::read(root.join(relative))?;
-    let unknown = Path::new(relative).extension().is_none();
-    if unknown && bytes.contains(&0) {
-        return Ok((vec![], None));
-    }
-    let body = match String::from_utf8(bytes) {
-        Ok(text) => text,
-        Err(_) if unknown => return Ok((vec![], None)),
-        Err(e) => return Err(format!("{relative}: {e}").into()),
-    };
-    let ext = relative
-        .rsplit('.')
-        .next()
+    let ext = Path::new(relative)
+        .extension()
+        .and_then(|v| v.to_str())
         .unwrap_or("")
         .to_ascii_lowercase();
+    let unknown = ext.is_empty();
     let mut note = None;
     let mut out = Vec::new();
     if ext == "jsonl" || ext == "ndjson" {
-        let mut ids = std::collections::HashSet::new();
-        for (i, line) in body
-            .lines()
-            .enumerate()
-            .filter(|(_, l)| !l.trim().is_empty())
-        {
+        let mut ids = FxHashSet::default();
+        let reader = BufReader::new(open_source(root, relative)?);
+        for (i, line) in reader.lines().enumerate() {
+            let line = line.map_err(|e| format!("{relative}:{}: {e}", i + 1))?;
+            if line.trim().is_empty() {
+                continue;
+            }
             let parse = || -> Result<Memory> {
-                let row: Record = serde_json::from_str(line)?;
+                let row: Record = serde_json::from_str(&line)?;
                 if row.id.trim().is_empty() || row.text.trim().is_empty() {
                     return Err("empty id or text".into());
                 }
@@ -97,7 +113,26 @@ pub fn load_note(
             out.push(row);
         }
     } else {
-        let markdown = matches!(ext.as_str(), "md" | "markdown");
+        let mut file = open_source(root, relative)?;
+        let mut bytes = Vec::new();
+        if unknown {
+            let mut head = [0u8; 8192];
+            let n = file.read(&mut head)?;
+            if head[..n].contains(&0) {
+                return Ok((vec![], None));
+            }
+            bytes.extend_from_slice(&head[..n]);
+        }
+        file.read_to_end(&mut bytes)?;
+        if unknown && bytes.contains(&0) {
+            return Ok((vec![], None));
+        }
+        let body = match String::from_utf8(bytes) {
+            Ok(text) => text,
+            Err(_) if unknown => return Ok((vec![], None)),
+            Err(e) => return Err(format!("{relative}: {e}").into()),
+        };
+        let markdown = crate::notes::markdown(relative);
         let mut content = body.as_str();
         if markdown {
             let (fields, body) =
@@ -120,7 +155,7 @@ pub fn load_note(
         }
         let mut buf = String::new();
         let mut start = 1;
-        let mut fence: Option<(char, usize)> = None;
+        let mut fence = crate::notes::Fence::default();
         let mut flush = |buf: &mut String, start| {
             let text = buf.trim();
             if !text.is_empty() {
@@ -138,7 +173,7 @@ pub fn load_note(
         while let Some((i, line)) = lines.next() {
             let trimmed = line.trim_start();
             let setext = markdown
-                && fence.is_none()
+                && !fence.is_open()
                 && !trimmed.is_empty()
                 && !trimmed.starts_with(['#', '-', '=', '`', '~'])
                 && lines.peek().is_some_and(|(_, next)| {
@@ -147,7 +182,7 @@ pub fn load_note(
                 });
             let n = trimmed.bytes().take_while(|b| *b == b'#').count();
             let heading = markdown
-                && fence.is_none()
+                && !fence.is_open()
                 && (1..=6).contains(&n)
                 && trimmed[n..].starts_with(char::is_whitespace);
             if heading || setext || (!markdown && trimmed.is_empty()) {
@@ -162,20 +197,7 @@ pub fn load_note(
             buf.push_str(line);
             buf.push('\n');
             if markdown {
-                for c in ['`', '~'] {
-                    let run = trimmed.chars().take_while(|x| *x == c).count();
-                    if run >= 3 {
-                        match fence {
-                            None => fence = Some((c, run)),
-                            Some((ch, len))
-                                if ch == c && run >= len && trimmed[run..].trim().is_empty() =>
-                            {
-                                fence = None
-                            }
-                            _ => (),
-                        }
-                    }
-                }
+                fence.code(line);
             }
         }
         flush(&mut buf, start);

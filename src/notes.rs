@@ -1,7 +1,10 @@
 use crate::Result;
+use rustc_hash::FxHashSet;
 use serde::{Deserialize, Serialize};
-use serde_yaml::{Mapping, Value};
+use serde_json::{Map, Value};
 use sha2::{Digest, Sha256};
+
+pub type Mapping = Map<String, Value>;
 use std::{
     collections::{BTreeMap, BTreeSet},
     ops::Range,
@@ -34,7 +37,11 @@ pub fn frontmatter(text: &str) -> Result<(Mapping, &str)> {
         for line in lines {
             if matches!(line.trim_end(), "---" | "...") {
                 let yaml = &text[start..end];
-                let fields = serde_yaml::from_str::<Option<Mapping>>(yaml)?.unwrap_or_default();
+                let fields = if yaml.trim().is_empty() {
+                    Mapping::new()
+                } else {
+                    serde_saphyr::from_str::<Option<Mapping>>(yaml)?.unwrap_or_default()
+                };
                 return Ok((fields, &text[end + line.len()..]));
             }
             end += line.len();
@@ -46,23 +53,30 @@ pub fn frontmatter(text: &str) -> Result<(Mapping, &str)> {
 #[derive(Default)]
 pub struct Fence(Option<(u8, usize)>);
 impl Fence {
+    pub fn is_open(&self) -> bool {
+        self.0.is_some()
+    }
     pub fn code(&mut self, line: &str) -> bool {
         let bytes = line.trim_start().as_bytes();
         if let Some(&c @ (b'`' | b'~')) = bytes.first() {
             let n = bytes.iter().take_while(|&&b| b == c).count();
             if n >= 3 {
                 match self.0 {
-                    None => self.0 = Some((c, n)),
+                    None if c == b'~' || !bytes[n..].contains(&b'`') => {
+                        self.0 = Some((c, n));
+                        return true;
+                    }
                     Some((ch, len))
                         if ch == c
                             && n >= len
                             && bytes[n..].iter().all(u8::is_ascii_whitespace) =>
                     {
-                        self.0 = None
+                        self.0 = None;
+                        return true;
                     }
-                    _ => {}
+                    Some(_) => return true,
+                    None => {}
                 }
-                return true;
             }
         }
         self.0.is_some()
@@ -120,18 +134,38 @@ fn bool_field(m: &Mapping, key: &str, default: bool) -> Result<bool> {
 impl Note {
     pub fn parse(path: &str, meta: &Mapping, body: &str, modified: i64) -> Result<Self> {
         let p = Path::new(path);
+        let heading = || {
+            let mut fence = Fence::default();
+            body.lines().find_map(|l| {
+                if fence.code(l) {
+                    return None;
+                }
+                l.strip_prefix("# ")
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty())
+            })
+        };
         let title = field(meta, "title")
-            .or_else(|| body.lines().find_map(|l| l.strip_prefix("# ")))
-            .or_else(|| p.file_stem()?.to_str())
+            .or_else(heading)
+            .or_else(|| p.file_stem()?.to_str().map(str::trim).filter(|s| !s.is_empty()))
             .unwrap_or(path)
             .trim();
         let tags = match meta.get("tags") {
-            Some(Value::Sequence(items)) => items
+            Some(Value::Array(items)) => items
                 .iter()
-                .filter_map(Value::as_str)
-                .map(String::from)
+                .filter_map(|v| match v {
+                    Value::String(s) => Some(s.trim().to_owned()),
+                    Value::Number(n) => Some(n.to_string()),
+                    Value::Bool(b) => Some(b.to_string()),
+                    _ => None,
+                })
+                .filter(|s| !s.is_empty())
                 .collect(),
-            Some(Value::String(s)) => s.split(',').map(|t| t.trim().to_owned()).collect(),
+            Some(Value::String(s)) => s
+                .split(',')
+                .map(|t| t.trim().to_owned())
+                .filter(|t| !t.is_empty())
+                .collect(),
             _ => vec![],
         };
         let parent = path.split_once('/').map(|(dir, _)| dir);
@@ -155,17 +189,7 @@ impl Note {
             created: field(meta, "created").map(String::from),
             modified: field(meta, "modified").map(String::from),
             timestamp: field(meta, "modified")
-                .and_then(|s| {
-                    chrono::DateTime::parse_from_rfc3339(s)
-                        .map(|d| d.timestamp())
-                        .ok()
-                        .or_else(|| {
-                            chrono::NaiveDate::parse_from_str(s, "%Y-%m-%d")
-                                .ok()?
-                                .and_hms_opt(0, 0, 0)
-                                .map(|d| d.and_utc().timestamp())
-                        })
-                })
+                .and_then(|s| crate::parse_timestamp(s).ok())
                 .unwrap_or(modified),
             observations: vec![],
             links: vec![],
@@ -224,54 +248,106 @@ impl Note {
                     && s.trim_start().starts_with("[[")
             })
             .map_or("links_to", |(k, _)| k);
-        let mut rest = line;
-        while let Some(i) = rest.find(['[', '`', '\\']) {
-            rest = &rest[i..];
+        // Strictly O(L) scanner: forward search positions are monotonic across `line`.
+        let mut pos = 0;
+        let mut next_wiki: Option<Option<usize>> = None;
+        let mut next_md: Option<Option<usize>> = None;
+        let mut next_lb: Option<Option<usize>> = None;
+        let mut next_rparen: Option<Option<usize>> = None;
+        while let Some(rel) = line[pos..].find(['[', '`', '\\']) {
+            pos += rel;
+            let rest = &line[pos..];
             if rest.starts_with('\\') {
-                rest = &rest[1..];
-                rest = &rest[rest.chars().next().map_or(0, char::len_utf8)..];
+                pos += 1;
+                pos += line[pos..].chars().next().map_or(0, char::len_utf8);
                 continue;
             }
             if rest.starts_with('`') {
                 let n = rest.bytes().take_while(|&b| b == b'`').count();
                 let tail = &rest[n..];
-                rest = tail.find(&rest[..n]).map_or(tail, |j| &tail[j + n..]);
+                pos += n + tail.find(&rest[..n]).map_or(0, |j| j + n);
                 continue;
             }
-            if let Some((target, tail)) = rest.strip_prefix("[[").and_then(|s| s.split_once("]]")) {
-                let target = target.split(['|', '#']).next().unwrap_or("").trim();
-                if !target.is_empty() {
-                    self.links.push(Link {
-                        kind: kind.into(),
-                        target: target.into(),
-                        relative: false,
-                    });
+            if rest.starts_with("[[") {
+                let close = match next_wiki {
+                    Some(Some(idx)) if idx >= pos + 2 => Some(idx),
+                    Some(None) => None,
+                    _ => {
+                        let found = line[pos + 2..].find("]]").map(|j| pos + 2 + j);
+                        next_wiki = Some(found);
+                        found
+                    }
+                };
+                if let Some(end) = close {
+                    let target = line[pos + 2..end]
+                        .split(['|', '#'])
+                        .next()
+                        .unwrap_or("")
+                        .trim();
+                    if !target.is_empty() {
+                        self.links.push(Link {
+                            kind: kind.into(),
+                            target: target.into(),
+                            relative: false,
+                        });
+                    }
+                    pos = end + 2;
+                    continue;
                 }
-                rest = tail;
-                continue;
             }
-            if let Some((label, dest)) = rest[1..].split_once("](")
-                && !label.contains('[')
-                && let Some((target, tail)) = dest.split_once(')')
-            {
-                let target = target
-                    .trim()
-                    .trim_matches(['<', '>'])
-                    .split('#')
-                    .next()
-                    .unwrap_or("");
-                let decoded = urlencoding::decode(target).unwrap_or_else(|_| target.into());
-                if markdown(&decoded) && !decoded.contains("://") {
-                    self.links.push(Link {
-                        kind: "links_to".into(),
-                        target: decoded.into_owned(),
-                        relative: true,
-                    });
+            let md = match next_md {
+                Some(Some(idx)) if idx > pos => Some(idx),
+                Some(None) => None,
+                _ => {
+                    let found = line[pos + 1..].find("](").map(|j| pos + 1 + j);
+                    next_md = Some(found);
+                    found
                 }
-                rest = tail;
-                continue;
+            };
+            if let Some(md_pos) = md {
+                let lb = match next_lb {
+                    Some(Some(idx)) if idx > pos => Some(idx),
+                    Some(None) => None,
+                    _ => {
+                        let found = line[pos + 1..].find('[').map(|j| pos + 1 + j);
+                        next_lb = Some(found);
+                        found
+                    }
+                };
+                if lb.is_none_or(|i| i >= md_pos) {
+                    let dest_start = md_pos + 2;
+                    let rparen = match next_rparen {
+                        Some(Some(idx)) if idx >= dest_start => Some(idx),
+                        Some(None) => None,
+                        _ => {
+                            let found = line[dest_start..].find(')').map(|j| dest_start + j);
+                            next_rparen = Some(found);
+                            found
+                        }
+                    };
+                    if let Some(end) = rparen {
+                        let raw_target = line[dest_start..end].trim();
+                        let target = if let Some(inner) = raw_target.strip_prefix('<') {
+                            inner.split_once('>').map_or(raw_target, |(p, _)| p)
+                        } else {
+                            raw_target.split_ascii_whitespace().next().unwrap_or("")
+                        };
+                        let target = target.split('#').next().unwrap_or("");
+                        let decoded =
+                            urlencoding::decode(target).unwrap_or_else(|_| target.into());
+                        if markdown(&decoded) && !decoded.contains("://") {
+                            self.links.push(Link {
+                                kind: "links_to".into(),
+                                target: decoded.into_owned(),
+                                relative: true,
+                            });
+                        }
+                        pos = end + 1;
+                        continue;
+                    }
+                }
             }
-            rest = &rest[1..];
+            pos += 1;
         }
     }
 }
@@ -290,6 +366,7 @@ pub struct Catalog {
     paths: BTreeMap<String, usize>,
     pub edges: Vec<Vec<(usize, String)>>,
     pub neighbors: Vec<Vec<usize>>,
+    pub(crate) project_keys: FxHashSet<String>,
 }
 fn relative_path(source: &str, dest: &str) -> Option<String> {
     let joined = Path::new(source).parent()?.join(dest);
@@ -316,6 +393,11 @@ impl Catalog {
         };
         for (i, n) in c.notes.iter().enumerate() {
             c.paths.insert(n.path.clone(), i);
+            c.project_keys.insert(n.project.to_lowercase());
+            for part in n.path.split('/') {
+                c.project_keys
+                    .insert(part.trim_end_matches(".md").to_lowercase());
+            }
             let path = Path::new(&n.path);
             for alias in [
                 &n.path,
@@ -354,14 +436,16 @@ impl Catalog {
         if link.relative {
             relative_path(&n.path, &link.target).and_then(|p| self.paths.get(&p).copied())
         } else {
-            self.resolve_from(&link.target, Some(&n.project)).ok()
+            self.resolve_inner(&link.target, Some(&n.project), true).ok()
         }
     }
     pub fn resolve(&self, id: &str) -> Result<usize> {
-        self.resolve_from(id, None)
+        self.resolve_inner(id, None, true)
     }
-    fn resolve_from(&self, id: &str, local: Option<&str>) -> Result<usize> {
-        let uri = id.trim().strip_prefix("memory://");
+    fn resolve_inner(&self, id: &str, local: Option<&str>, allow_uri: bool) -> Result<usize> {
+        let uri = allow_uri
+            .then(|| id.trim().strip_prefix("memory://"))
+            .flatten();
         let decoded = if let Some(uri) = uri {
             urlencoding::decode(uri)?
         } else {
@@ -390,9 +474,9 @@ impl Catalog {
             && let Some((project, key)) = id.split_once('/')
         {
             return if project == "main" {
-                self.resolve_from(key, None)
+                self.resolve_inner(key, None, false)
             } else {
-                self.resolve_from(&format!("{project}::{key}"), None)
+                self.resolve_inner(&format!("{project}::{key}"), None, false)
             };
         }
         let in_scope = |i: usize, s: &str| {
@@ -415,5 +499,31 @@ impl Catalog {
             [] => Err(format!("note not found: {id}").into()),
             _ => Err(format!("ambiguous identifier: {id}").into()),
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::time::Instant;
+
+    #[test]
+    fn resolve_does_not_stack_overflow_on_repeated_memory_main_uri() {
+        let catalog = Catalog::new(vec![]);
+        let deep = format!("{}x", "memory://main/".repeat(20_000));
+        assert!(catalog.resolve(&deep).is_err());
+    }
+
+    #[test]
+    fn link_parser_is_linear_on_pathological_brackets() {
+        let meta = Mapping::new();
+        let start = Instant::now();
+        let wiki_spam = "[[".repeat(50_000);
+        let note = Note::parse("a.md", &meta, &wiki_spam, 0).unwrap();
+        assert!(note.links.is_empty());
+        let md_spam = format!("{}](", "[a".repeat(50_000));
+        let note = Note::parse("b.md", &meta, &md_spam, 0).unwrap();
+        assert!(note.links.is_empty());
+        assert!(start.elapsed().as_millis() < 500);
     }
 }

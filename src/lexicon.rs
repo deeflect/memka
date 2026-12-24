@@ -93,3 +93,19 @@ pub fn signature(sum: &Row) -> Option<Bits> {
     }
     Some(bits)
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn embedded_lexicon_header_and_layout_are_consistent() {
+        assert!(TABLE.len() >= 8);
+        let n = u32_at(0) as usize;
+        assert_eq!(n, 26503);
+        let keys_offset = 4 * (n + 2);
+        let total_key_bytes = u32_at(4 + 4 * n) as usize;
+        assert_eq!(TABLE.len(), keys_offset + total_key_bytes + 68 * n);
+        assert!(word("memory").is_some());
+    }
+}

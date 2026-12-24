@@ -39,9 +39,10 @@ impl Context {
         }
         let n = model.stems.len();
         model.postings.resize_with(n, Vec::new);
+        const MAX_PAIRS: usize = 2_000_000;
         let mut support = vec![0u32; n];
         let mut pairs = FxHashMap::<(u32, u32), u32>::default();
-        let mut seen = FxHashSet::default();
+        let mut seen = FxHashSet::<u64>::default();
         let mut doc_terms = Vec::with_capacity(docs.len());
         for (doc, memory) in docs.iter().enumerate() {
             let mut bag = vec![];
@@ -55,7 +56,12 @@ impl Context {
                     let mut key = window.to_vec();
                     key.sort_unstable();
                     key.dedup();
-                    if !seen.insert(key.clone()) {
+                    let mut hash = FxHasher::default();
+                    key.hash(&mut hash);
+                    if !seen.insert(hash.finish()) {
+                        continue;
+                    }
+                    if pairs.len() >= MAX_PAIRS {
                         continue;
                     }
                     for (i, &a) in key.iter().enumerate() {
@@ -113,6 +119,12 @@ impl Context {
                 model.edges[i].push((j, w / norm));
                 model.edges[j as usize].push((i as u32, w / norm));
             }
+        }
+        for neighbors in &mut model.edges {
+            neighbors.sort_unstable_by(|a, b| a.0.cmp(&b.0).then(b.1.total_cmp(&a.1)));
+            neighbors.dedup_by_key(|e| e.0);
+            neighbors.sort_unstable_by(|a, b| b.1.total_cmp(&a.1).then(a.0.cmp(&b.0)));
+            neighbors.truncate(12);
         }
         model
     }
@@ -229,4 +241,43 @@ fn sentence_group(
         }
     }
     key
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn reverse_edges_stay_bounded_and_deduped_on_hub_stems() {
+        let mut docs = Vec::new();
+        let mut terms = FxHashMap::default();
+        let mut post = Vec::new();
+        for i in 0..400usize {
+            let unique = format!("term{}", (b'a' + (i / 26) as u8) as char);
+            let unique = format!("{unique}{}", (b'a' + (i % 26) as u8) as char);
+            let text = format!("hubword {unique}");
+            for w in ["hubword", unique.as_str()] {
+                let id = *terms.entry(w.to_owned()).or_insert_with(|| {
+                    post.push(vec![]);
+                    (post.len() - 1) as u32
+                });
+                post[id as usize].push((i as u32, 1));
+            }
+            docs.push(Memory {
+                id: format!("d{i}"),
+                ts: i as i64,
+                text,
+                tags: vec![],
+                source: String::new(),
+            });
+        }
+        let specificity = vec![1.0f32; docs.len()];
+        let model = Context::fit(&docs, &terms, &post, &specificity);
+        let hub_id = model.stems["hubword"] as usize;
+        assert!(model.edges[hub_id].len() <= 12);
+        let mut seen = FxHashSet::default();
+        for &(nbr, _) in &model.edges[hub_id] {
+            assert!(seen.insert(nbr), "duplicate neighbor {nbr}");
+        }
+    }
 }

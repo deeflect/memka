@@ -1,9 +1,14 @@
-name: Release
+name: CI & Release
 
 on:
   push:
+    branches:
+      - main
     tags:
       - "v*"
+  pull_request:
+    branches:
+      - main
   workflow_dispatch:
     inputs:
       tag:
@@ -12,20 +17,54 @@ on:
         default: "v0.3.0"
 
 permissions:
-  contents: write
-  packages: write
+  contents: read
 
 jobs:
+  test:
+    name: Test, Clippy & Audit (Linux)
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install rustfmt & clippy
+        run: rustup component add clippy
+
+      - name: Run tests (including Linux inotify watcher)
+        run: cargo test --locked
+
+      - name: Run clippy
+        run: cargo clippy --locked --all-targets -- -D warnings
+
+      - name: Check Cargo.toml version matches release tag
+        if: startsWith(github.ref, 'refs/tags/v') || github.event_name == 'workflow_dispatch'
+        env:
+          TAG: ${{ github.event.inputs.tag || github.ref_name }}
+        run: |
+          VER="$(grep -m1 '^version = ' Cargo.toml | sed 's/version = "\(.*\)"/\1/')"
+          test "v${VER}" = "${TAG}" || { echo "Cargo.toml version v${VER} != tag ${TAG}"; exit 1; }
+
+      - uses: rustsec/audit-check@v2
+        with:
+          token: ${{ secrets.GITHUB_TOKEN }}
+
   docker:
     name: Build & Push GHCR (FROM scratch)
+    needs: test
+    if: startsWith(github.ref, 'refs/tags/v') || github.event_name == 'workflow_dispatch'
     runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      packages: write
     steps:
       - uses: actions/checkout@v4
 
       - name: Set tag
         id: meta
+        env:
+          INPUT_TAG: ${{ github.event.inputs.tag }}
+          REF_NAME: ${{ github.ref_name }}
         run: |
-          TAG="${{ github.event.inputs.tag || github.ref_name }}"
+          TAG="${INPUT_TAG:-$REF_NAME}"
           echo "tag=${TAG}" >> "$GITHUB_OUTPUT"
 
       - uses: docker/setup-qemu-action@v3
@@ -47,36 +86,48 @@ jobs:
             ghcr.io/deeflect/memka:${{ steps.meta.outputs.tag }}
           labels: |
             org.opencontainers.image.source=https://github.com/deeflect/memka
-            org.opencontainers.image.description=Local Markdown memory for coding agents (3.4 MiB Rust binary, 0.146 ms POPCNT search, 5 MCP tools)
+            org.opencontainers.image.description=Local Markdown memory for coding agents (3.5 MB Rust binary, 0.146 ms POPCNT search, 5 MCP tools)
             org.opencontainers.image.licenses=Apache-2.0
           cache-from: type=gha
           cache-to: type=gha,mode=max
 
   linux-binary:
     name: Build Static Linux x86_64 Binary
+    needs: test
+    if: startsWith(github.ref, 'refs/tags/v') || github.event_name == 'workflow_dispatch'
     runs-on: ubuntu-latest
+    permissions:
+      contents: write
     steps:
       - uses: actions/checkout@v4
 
       - name: Set tag
         id: meta
+        env:
+          INPUT_TAG: ${{ github.event.inputs.tag }}
+          REF_NAME: ${{ github.ref_name }}
         run: |
-          TAG="${{ github.event.inputs.tag || github.ref_name }}"
+          TAG="${INPUT_TAG:-$REF_NAME}"
           echo "tag=${TAG}" >> "$GITHUB_OUTPUT"
 
       - name: Build musl release binary
+        env:
+          TAG: ${{ steps.meta.outputs.tag }}
         run: |
           rustup target add x86_64-unknown-linux-musl
           sudo apt-get update && sudo apt-get install -y musl-tools
           cargo build --locked --release --target x86_64-unknown-linux-musl --bin memka
-          tar -czf "memka-${{ steps.meta.outputs.tag }}-x86_64-unknown-linux-musl.tar.gz" -C target/x86_64-unknown-linux-musl/release memka
-          sha256sum "memka-${{ steps.meta.outputs.tag }}-x86_64-unknown-linux-musl.tar.gz" > "SHA256SUMS-linux.txt"
+          test "$(wc -c < target/x86_64-unknown-linux-musl/release/memka)" -le 4718592
+          tar -czf "memka-${TAG}-x86_64-unknown-linux-musl.tar.gz" -C target/x86_64-unknown-linux-musl/release memka
+          sha256sum "memka-${TAG}-x86_64-unknown-linux-musl.tar.gz" > "SHA256SUMS-linux.txt"
 
       - name: Upload to GitHub Release
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          TAG: ${{ steps.meta.outputs.tag }}
         run: |
-          gh release upload "${{ steps.meta.outputs.tag }}" \
-            "memka-${{ steps.meta.outputs.tag }}-x86_64-unknown-linux-musl.tar.gz" \
+          gh release view "$TAG" >/dev/null 2>&1 || gh release create "$TAG" --generate-notes
+          gh release upload "$TAG" \
+            "memka-${TAG}-x86_64-unknown-linux-musl.tar.gz" \
             "SHA256SUMS-linux.txt" \
             --clobber

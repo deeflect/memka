@@ -296,7 +296,7 @@ impl Index {
             for (peer, weight) in anchored {
                 scores[peer] += 1.6 * weight;
             }
-            if let Some(days) = opt.half_life_days {
+            if let Some(days) = opt.half_life_days.filter(|d| d.is_finite() && *d > 0.) {
                 for (score, doc) in scores.iter_mut().zip(&self.docs) {
                     let age = opt.now.saturating_sub(doc.ts).max(0) as f64;
                     let boost = 1. + 0.30 * (-age / (86400. * days)).exp2() as f32;
@@ -377,14 +377,7 @@ impl Index {
             .and_then(|p| {
                 p.ancestors()
                     .filter_map(|p| p.file_name()?.to_str())
-                    .find(|name| {
-                        self.catalog.notes.iter().any(|n| {
-                            n.project.eq_ignore_ascii_case(name)
-                                || n.path
-                                    .split('/')
-                                    .any(|p| p.trim_end_matches(".md").eq_ignore_ascii_case(name))
-                        })
-                    })
+                    .find(|name| self.catalog.project_keys.contains(&name.to_lowercase()))
             })
             .map(String::from);
         let opt = Options {
@@ -522,14 +515,14 @@ impl Index {
         let floor = hits.last().unwrap().1 * REPEATED;
         let mut winners = FxHashMap::<u64, (usize, f32)>::default();
         for (i, &s) in scores.iter().enumerate() {
-            if s >= floor && s > 0. {
+            if s.is_finite() && s >= floor && s > 0. {
                 let best = winners.entry(groups[i]).or_insert((i, s));
                 if s > best.1 {
                     *best = (i, s);
                 }
             }
         }
-        hits.retain(|&(i, _)| winners[&groups[i]].0 != i);
+        hits.retain(|&(i, _)| winners.get(&groups[i]).is_none_or(|w| w.0 != i));
         hits.iter_mut().for_each(|x| x.1 *= REPEATED);
         hits.extend(winners.into_values());
         truncate_best(hits, k)
@@ -541,11 +534,8 @@ impl Index {
         let mut hits = Vec::new();
         for &(i, score) in ranks {
             let m = &self.docs[i];
-            let mut end = m.text.len().min(left);
-            while !m.text.is_char_boundary(end) {
-                end -= 1;
-            }
-            if end == 0 {
+            let text = crate::utf8_prefix(&m.text, left);
+            if text.is_empty() {
                 break;
             }
             let n = self.note_id(i).map(|id| &self.catalog.notes[id]);
@@ -555,13 +545,13 @@ impl Index {
                 status: n.map(|n| n.status.as_str()),
                 title: n.map(|n| n.title.as_str()),
                 id: &m.id,
-                text: &m.text[..end],
+                text,
                 source: &m.source,
                 tags: &m.tags,
                 ts: m.ts,
                 score,
             });
-            left -= end;
+            left -= text.len();
         }
         hits
     }
@@ -591,19 +581,21 @@ fn best(scores: &[f32], k: usize) -> Vec<(usize, f32)> {
             .iter()
             .copied()
             .enumerate()
-            .filter(|x| x.1 > 0.)
+            .filter(|x| x.1.is_finite() && x.1 > 0.)
             .collect();
         return truncate_best(found, k);
     }
     let mut best: Vec<(usize, f32)> = Vec::with_capacity(k + 1);
     for (i, &s) in scores.iter().enumerate() {
-        if s <= 0. || (best.len() == k && best[k - 1].1 >= s) {
-            continue;
-        }
-        let pos = best.partition_point(|x: &(usize, f32)| x.1 >= s);
-        best.insert(pos, (i, s));
-        if best.len() > k {
-            best.pop();
+        if s > 0. {
+            if (best.len() == k && best[k - 1].1 >= s) || !s.is_finite() {
+                continue;
+            }
+            let pos = best.partition_point(|x: &(usize, f32)| x.1 >= s);
+            best.insert(pos, (i, s));
+            if best.len() > k {
+                best.pop();
+            }
         }
     }
     best
@@ -640,5 +632,85 @@ mod tests {
             vec![0, 1]
         );
         assert_eq!(ix.search("quire", &opts, false).len(), 1);
+    }
+
+    #[test]
+    fn search_handles_nan_half_life_k_over_64_diversity_and_empty_queries() {
+        let mut docs: Vec<Memory> = (0..110)
+            .map(|i| Memory {
+                id: format!("dup-{i}"),
+                text: "cobalt turbine calibration checklist".into(),
+                tags: vec![],
+                source: format!("log-{i}"),
+                ts: 1000 + i as i64,
+            })
+            .collect();
+        docs.push(Memory {
+            id: "distinct".into(),
+            text: "cobalt turbine torque specification".into(),
+            tags: vec![],
+            source: "spec.md".into(),
+            ts: 2000,
+        });
+        let mut ix = Index::build(docs, true);
+        // NaN and zero half_life_days must not panic
+        for bad in [f64::NAN, 0.0, -5.0, f64::INFINITY] {
+            let opt = Options {
+                half_life_days: Some(bad),
+                now: 2000,
+                ..Default::default()
+            };
+            let res = ix.search("cobalt turbine", &opt, true);
+            assert!(!res.is_empty());
+        }
+        // k > 64 exercises truncate_best path
+        let big = ix.search(
+            "cobalt",
+            &Options {
+                top_k: 70,
+                ..Default::default()
+            },
+            true,
+        );
+        assert_eq!(big.len(), 70);
+        // Empty, stopword-only, and top_k == 0 return empty
+        assert!(ix.search("", &Options::default(), true).is_empty());
+        assert!(ix.search("the and of", &Options::default(), true).is_empty());
+        assert!(
+            ix.search(
+                "cobalt",
+                &Options {
+                    top_k: 0,
+                    ..Default::default()
+                },
+                true,
+            )
+            .is_empty()
+        );
+        // diverse_hits promotes distinct sentence group above discounted duplicates
+        let top2 = ix.search(
+            "cobalt turbine",
+            &Options {
+                top_k: 2,
+                ..Default::default()
+            },
+            true,
+        );
+        assert!(top2.iter().any(|&(i, _)| ix.docs[i].id == "distinct"));
+        // Index::add keeps parallel vec lengths aligned
+        ix.add(Memory {
+            id: "added".into(),
+            text: "zirconium waveguide resonator".into(),
+            tags: vec![],
+            source: "journal".into(),
+            ts: 3000,
+        });
+        assert_eq!(ix.docs.len(), ix.static_bits.len());
+        assert_eq!(ix.docs.len(), ix.specificity.len());
+        let added_hits = ix.search("zirconium waveguide", &Options::default(), true);
+        assert_eq!(ix.docs[added_hits[0].0].id, "added");
+        // Empty index search returns empty
+        let empty = Index::build(vec![], true);
+        assert!(empty.search("anything", &Options::default(), true).is_empty());
     }
 }
