@@ -43,9 +43,10 @@ jobs:
           VER="$(grep -m1 '^version = ' Cargo.toml | sed 's/version = "\(.*\)"/\1/')"
           test "v${VER}" = "${TAG}" || { echo "Cargo.toml version v${VER} != tag ${TAG}"; exit 1; }
 
-      - uses: rustsec/audit-check@v2
-        with:
-          token: ${{ secrets.GITHUB_TOKEN }}
+      - uses: taiki-e/install-action@cargo-audit
+
+      - name: Run cargo audit
+        run: cargo audit --deny warnings
 
   docker:
     name: Build & Push GHCR (FROM scratch)

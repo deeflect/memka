@@ -1,5 +1,4 @@
 use crate::Result;
-use chrono::{DateTime, NaiveDate};
 use rustc_hash::FxHashSet;
 use serde::{Deserialize, Serialize};
 use std::{
@@ -306,16 +305,12 @@ pub fn entities(m: &Memory) -> Vec<String> {
             {
                 out.push(host.to_lowercase());
             }
-            if let Some(date) = s.get(..10).filter(|d| {
-                d.as_bytes()[4] == b'-' && NaiveDate::parse_from_str(d, "%Y-%m-%d").is_ok()
-            }) {
+            if let Some(date) = s.get(..10).filter(|d| crate::is_iso_date(d)) {
                 out.push(date.to_owned());
             }
         }
     }
-    if let Some(date) = DateTime::from_timestamp(m.ts, 0) {
-        out.push(date.format("%Y-%m-%d").to_string());
-    }
+    out.push(crate::format_utc_date(m.ts));
     out.retain(|s| !s.is_empty());
     out.sort_unstable();
     out.dedup();

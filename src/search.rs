@@ -119,9 +119,7 @@ impl Index {
             words.extend(tokens(tag));
         }
         words.extend(tokens(&m.source));
-        if let Some(ts) = chrono::DateTime::from_timestamp(m.ts, 0) {
-            words.push(ts.format("%Y-%m-%d").to_string());
-        }
+        words.push(crate::format_utc_date(m.ts));
         let len = words.len() as u32;
         self.total += u64::from(len);
         self.lengths.push(len);

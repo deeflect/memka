@@ -479,9 +479,7 @@ pub fn write(store: &mut Store, a: WriteNote) -> Result<Value> {
         let raw = read_no_follow(&target_path)?;
         writable(Some(&raw), None)?;
         let (mut fields, old_body) = frontmatter(&raw)?;
-        let date = chrono::DateTime::from_timestamp(crate::now(), 0)
-            .unwrap_or_default()
-            .format("%Y-%m-%d");
+        let date = crate::format_utc_date(crate::now());
         let title = field(&meta, "title").unwrap_or("note");
         let marker = format!("by [[{title}]]");
         let already = old_body
