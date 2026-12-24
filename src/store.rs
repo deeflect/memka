@@ -502,15 +502,16 @@ impl Store {
         let mut must_rebuild = false;
         #[cfg(target_os = "linux")]
         let watch = if self.watched {
-            if let Some(watch) = self.watch.take() {
-                if !generation_changed && watch.clean() {
-                    already_checked_journal = true;
-                    if !self.snap.needs_rebuild(&locked) {
-                        self.watch = Some(watch);
-                        return Ok(locked);
-                    }
-                    must_rebuild = true;
+            if let Some(watch) = self.watch.take()
+                && !generation_changed
+                && watch.clean()
+            {
+                already_checked_journal = true;
+                if !self.snap.needs_rebuild(&locked) {
+                    self.watch = Some(watch);
+                    return Ok(locked);
                 }
+                must_rebuild = true;
             }
             // Re-arm the whole tree before scanning; a sync can move entire directories.
             match watch::Watch::new(&self.root) {
