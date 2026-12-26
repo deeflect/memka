@@ -522,6 +522,7 @@ pub fn write(store: &mut Store, a: WriteNote) -> Result<Value> {
         )?;
         recover(root)?;
     }
+    store.invalidate();
     Ok(json!({"path":path,"checksum":checksum(&content)}))
 }
 
@@ -612,7 +613,9 @@ pub fn edit(store: &mut Store, a: Edit) -> Result<Value> {
             if let Some(parent) = path.parent() {
                 crate::sync_dir(parent)?;
             }
-            return Ok(json!({"path":n.path,"deleted":true}));
+            let res = json!({"path":n.path,"deleted":true});
+            store.invalidate();
+            return Ok(res);
         }
         _ => return Err("unknown edit command".into()),
     };
@@ -620,7 +623,9 @@ pub fn edit(store: &mut Store, a: Edit) -> Result<Value> {
     validate(&meta, strict_status)?;
     guard(&updated, a.allow_secrets)?;
     atomic(&path, updated.as_bytes())?;
-    Ok(json!({"path":n.path,"checksum":checksum(&updated)}))
+    let res = json!({"path":n.path,"checksum":checksum(&updated)});
+    store.invalidate();
+    Ok(res)
 }
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]

@@ -1,5 +1,6 @@
 use crate::mcp::{self, McpSession};
 use memka::{Result, store::Store};
+use serde::Deserialize;
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
 use std::{
@@ -7,13 +8,14 @@ use std::{
     fs::File,
     io::{self, BufRead, BufReader, Read, Write},
     net::{Shutdown, TcpListener, TcpStream},
-    path::Path,
+    path::{Path, PathBuf},
     sync::Mutex,
     thread,
     time::{Duration, Instant},
 };
 
 const BODY_LIMIT: usize = 4 << 20;
+const DEFAULT_HINT_BUDGET: usize = 188;
 const REQUEST_TIMEOUT: Duration = Duration::from_secs(10);
 const MAX_TIMEOUT_MS: u64 = 300_000;
 const BAD: &str = "400 Bad Request";
@@ -133,6 +135,59 @@ fn map_read_err(e: io::Error) -> &'static str {
     }
 }
 
+fn read_body(
+    stream: &TcpStream,
+    reader: &mut impl Read,
+    total: usize,
+    deadline: Instant,
+) -> HttpResult<Vec<u8>> {
+    let mut body = vec![0; total];
+    let mut read = 0;
+    while read < total {
+        check_deadline(stream, deadline)?;
+        match reader.read(&mut body[read..]) {
+            Ok(0) => return Err(BAD),
+            Ok(n) => read += n,
+            Err(e) if e.kind() == io::ErrorKind::Interrupted => continue,
+            Err(e) => return Err(map_read_err(e)),
+        }
+    }
+    Ok(body)
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct HintRequest {
+    prompt: String,
+    cwd: Option<PathBuf>,
+    budget_bytes: Option<usize>,
+}
+
+fn parse_hint_body(content_type: Option<&str>, body: &[u8]) -> HttpResult<HintRequest> {
+    let raw = std::str::from_utf8(body).map_err(|_| BAD)?;
+    match content_type {
+        Some("application/json") => serde_json::from_str(raw).map_err(|_| BAD),
+        Some("text/plain") => Ok(HintRequest {
+            prompt: raw.to_owned(),
+            cwd: None,
+            budget_bytes: None,
+        }),
+        None | Some("application/x-www-form-urlencoded") => {
+            if raw.trim_start().starts_with('{')
+                && let Ok(parsed) = serde_json::from_str(raw)
+            {
+                return Ok(parsed);
+            }
+            Ok(HintRequest {
+                prompt: raw.to_owned(),
+                cwd: None,
+                budget_bytes: None,
+            })
+        }
+        Some(_) => Err("415 Unsupported Media Type"),
+    }
+}
+
 struct ServerConfig {
     loopback: bool,
     token: Option<String>,
@@ -213,7 +268,7 @@ fn request(
 
     let mut length = None;
     let mut session = None;
-    let mut json_content = None;
+    let mut content_type = None;
     let mut authorization = None;
     loop {
         line.clear();
@@ -263,16 +318,16 @@ fn request(
                 session = Some(value.to_owned());
             }
             "content-type" => {
-                if json_content.is_some() {
+                if content_type.is_some() {
                     return Err(BAD);
                 }
                 let mime = value.split_once(';').map_or(value, |(mime, _)| mime).trim();
-                json_content = Some(mime.eq_ignore_ascii_case("application/json"));
+                content_type = Some(mime.to_ascii_lowercase());
             }
             _ => {}
         }
     }
-    if path == "/mcp"
+    if matches!(path.as_str(), "/mcp" | "/hint")
         && let Some(expected) = &config.token
     {
         let provided = authorization
@@ -302,22 +357,32 @@ fn request(
                 ),
             ))
         }
+        ("POST", "/hint") => {
+            let body = read_body(stream, &mut reader, length.unwrap_or(0), deadline)?;
+            let req = parse_hint_body(content_type.as_deref(), &body)?;
+            let mut s = state.lock().map_err(|_| INTERNAL)?;
+            s.store.refresh().map_err(|e| {
+                eprintln!("memka: hint refresh failed: {e}");
+                INTERNAL
+            })?;
+            let raw = s.store.index().hint(
+                &req.prompt,
+                req.cwd.as_deref(),
+                req.budget_bytes.unwrap_or(DEFAULT_HINT_BUDGET),
+            );
+            let hints = if raw.is_empty() {
+                String::new()
+            } else {
+                format!("<memory-hints>\n{raw}</memory-hints>")
+            };
+            Ok(Reply::new("200 OK", Some(json!({"hints": hints}))))
+        }
         ("POST", "/mcp") => {
-            if json_content != Some(true) {
+            if content_type.as_deref() != Some("application/json") {
                 return Err("415 Unsupported Media Type");
             }
             let total = length.ok_or(BAD)?;
-            let mut body = vec![0; total];
-            let mut read = 0;
-            while read < total {
-                check_deadline(stream, deadline)?;
-                match reader.read(&mut body[read..]) {
-                    Ok(0) => return Err(BAD),
-                    Ok(n) => read += n,
-                    Err(e) if e.kind() == io::ErrorKind::Interrupted => continue,
-                    Err(e) => return Err(map_read_err(e)),
-                }
-            }
+            let body = read_body(stream, &mut reader, total, deadline)?;
             let Ok(req) = serde_json::from_slice(&body) else {
                 return Ok(Reply::new(BAD, Some(mcp::parse_error())));
             };
@@ -333,12 +398,12 @@ fn request(
                 .ok_or(MISSING)?;
             Ok(Reply::new("204 No Content", None))
         }
-        (_, "/healthz" | "/mcp") => {
+        (_, "/healthz" | "/mcp" | "/hint") => {
             let mut reply = Reply::new("405 Method Not Allowed", None);
-            reply.allow = Some(if path == "/mcp" {
-                "POST, DELETE"
-            } else {
-                "GET"
+            reply.allow = Some(match path.as_str() {
+                "/mcp" => "POST, DELETE",
+                "/hint" => "POST",
+                _ => "GET",
             });
             Ok(reply)
         }
@@ -402,10 +467,7 @@ fn recover_poisoned(state: &Mutex<State>, reopen: impl FnOnce() -> Result<Store>
 pub fn serve(root: &Path, bind: &str) -> Result<()> {
     let timeout = parse_timeout_env()?;
     let token = parse_token_env()?;
-    #[cfg(target_os = "linux")]
     let store = Store::open_watched(root)?;
-    #[cfg(not(target_os = "linux"))]
-    let store = Store::open(root, false)?;
     let state = Mutex::new(State {
         store,
         sessions: HashMap::new(),
@@ -447,16 +509,7 @@ pub fn serve(root: &Path, bind: &str) -> Result<()> {
                         Ok(Err(status)) => Reply::new(status, None),
                         Err(_) => {
                             eprintln!("memka: recovered from worker panic");
-                            recover_poisoned(&state, || {
-                                #[cfg(target_os = "linux")]
-                                {
-                                    Store::open_watched(root)
-                                }
-                                #[cfg(not(target_os = "linux"))]
-                                {
-                                    Store::open(root, false)
-                                }
-                            });
+                            recover_poisoned(&state, || Store::open_watched(root));
                             Reply::new(INTERNAL, None)
                         }
                     };
@@ -503,5 +556,34 @@ mod tests {
         assert!(state.is_poisoned());
         recover_poisoned(&state, || Store::open(dir.path(), false));
         assert!(!state.is_poisoned());
+    }
+
+    #[test]
+    fn parse_hint_body_accepts_json_and_plaintext_fallback() {
+        let j = parse_hint_body(
+            Some("application/json"),
+            br#"{"prompt":"deploy","cwd":"/work/ops","budget_bytes":120}"#,
+        )
+        .unwrap();
+        assert_eq!(j.prompt, "deploy");
+        assert_eq!(j.cwd.as_deref(), Some(Path::new("/work/ops")));
+        assert_eq!(j.budget_bytes, Some(120));
+
+        assert_eq!(parse_hint_body(Some("application/json"), b"{bad").err(), Some(BAD));
+        assert_eq!(
+            parse_hint_body(Some("application/json"), br#"{"prompt":"x","extra":1}"#).err(),
+            Some(BAD)
+        );
+        assert_eq!(
+            parse_hint_body(Some("image/png"), b"prompt").err(),
+            Some("415 Unsupported Media Type")
+        );
+
+        let plain = parse_hint_body(Some("text/plain"), b"check rivets").unwrap();
+        assert_eq!(plain.prompt, "check rivets");
+        assert!(plain.cwd.is_none() && plain.budget_bytes.is_none());
+
+        let fallback = parse_hint_body(None, b"bare prompt").unwrap();
+        assert_eq!(fallback.prompt, "bare prompt");
     }
 }

@@ -1,4 +1,3 @@
-#[cfg(target_os = "linux")]
 mod watch;
 
 use crate::{
@@ -331,10 +330,10 @@ impl Snapshot {
 }
 const HEADER: &[u8; 8] = b"MEMKA005";
 pub struct Store {
-    #[cfg(target_os = "linux")]
     watch: Option<watch::Watch>,
-    #[cfg(target_os = "linux")]
     watched: bool,
+    #[cfg(not(target_os = "linux"))]
+    refresh_ttl: Duration,
     root: PathBuf,
     snap: Snapshot,
     generation: Stamp,
@@ -345,6 +344,9 @@ impl Store {
     }
     pub fn index(&self) -> &Index {
         &self.snap.index
+    }
+    pub fn invalidate(&mut self) {
+        self.watch = None;
     }
     pub fn open(root: &Path, force: bool) -> Result<Self> {
         let locked = Locked::open(root)?;
@@ -363,6 +365,18 @@ impl Store {
         let mut store = Self::open(root, false)?;
         store.watch = watch;
         store.watched = watched;
+        Ok(store)
+    }
+    #[cfg(not(target_os = "linux"))]
+    pub fn open_watched(root: &Path) -> Result<Self> {
+        Self::open_watched_with_ttl(root, watch::parse_refresh_env()?)
+    }
+    #[cfg(not(target_os = "linux"))]
+    pub fn open_watched_with_ttl(root: &Path, ttl: Duration) -> Result<Self> {
+        let mut store = Self::open(root, false)?;
+        store.refresh_ttl = ttl;
+        store.watch = watch::Watch::new(ttl);
+        store.watched = store.watch.is_some();
         Ok(store)
     }
     fn try_load_snapshot(path: &Path, files: &Manifest) -> Option<Snapshot> {
@@ -449,10 +463,10 @@ impl Store {
             None => Self::build(root, &path, files, locked)?,
         };
         Ok(Self {
-            #[cfg(target_os = "linux")]
             watch: None,
-            #[cfg(target_os = "linux")]
             watched: false,
+            #[cfg(not(target_os = "linux"))]
+            refresh_ttl: Duration::ZERO,
             root: root.to_owned(),
             snap,
             generation: stamp(&path)?,
@@ -496,11 +510,8 @@ impl Store {
             Err(e) if e.kind() == io::ErrorKind::NotFound => true,
             Err(e) => return Err(e.into()),
         };
-        #[cfg(target_os = "linux")]
         let mut already_checked_journal = false;
-        #[cfg(target_os = "linux")]
         let mut must_rebuild = false;
-        #[cfg(target_os = "linux")]
         let watch = if self.watched {
             if let Some(watch) = self.watch.take()
                 && !generation_changed
@@ -513,47 +524,50 @@ impl Store {
                 }
                 must_rebuild = true;
             }
-            // Re-arm the whole tree before scanning; a sync can move entire directories.
-            match watch::Watch::new(&self.root) {
-                Ok(w) => Some(w),
-                Err(e) if e.kind() == io::ErrorKind::Unsupported => {
-                    self.watched = false;
-                    eprintln!("memka: inotify unsupported ({e}); disabling watch");
-                    None
+            #[cfg(target_os = "linux")]
+            {
+                // Re-arm the whole tree before scanning; a sync can move entire directories.
+                match watch::Watch::new(&self.root) {
+                    Ok(w) => Some(w),
+                    Err(e) if e.kind() == io::ErrorKind::Unsupported => {
+                        self.watched = false;
+                        eprintln!("memka: inotify unsupported ({e}); disabling watch");
+                        None
+                    }
+                    Err(e) => {
+                        eprintln!("memka: inotify re-arm failed ({e}); will retry");
+                        None
+                    }
                 }
-                Err(e) => {
-                    eprintln!("memka: inotify re-arm failed ({e}); will retry");
-                    None
-                }
+            }
+            #[cfg(not(target_os = "linux"))]
+            {
+                watch::Watch::new(self.refresh_ttl)
             }
         } else {
             None
         };
         let files = manifest(&self.root)?;
         if generation_changed {
-            #[cfg(target_os = "linux")]
             let watched = self.watched;
+            #[cfg(not(target_os = "linux"))]
+            let refresh_ttl = self.refresh_ttl;
             *self = Self::open_locked(&self.root, false, &locked, Some(files))?;
-            #[cfg(target_os = "linux")]
+            self.watched = watched;
+            #[cfg(not(target_os = "linux"))]
             {
-                self.watched = watched;
+                self.refresh_ttl = refresh_ttl;
             }
         } else {
-            #[cfg(target_os = "linux")]
             let rebuild = must_rebuild
                 || files != self.snap.files
                 || (!already_checked_journal && self.snap.needs_rebuild(&locked));
-            #[cfg(not(target_os = "linux"))]
-            let rebuild = files != self.snap.files || self.snap.needs_rebuild(&locked);
             if rebuild {
                 self.snap = Self::build(&self.root, &path, files, &locked)?;
                 self.generation = stamp(&path)?;
             }
         }
-        #[cfg(target_os = "linux")]
-        {
-            self.watch = watch;
-        }
+        self.watch = watch;
         Ok(locked)
     }
 }

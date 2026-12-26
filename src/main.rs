@@ -1,4 +1,5 @@
 mod http;
+mod install;
 mod mcp;
 use memka::{
     Result,
@@ -10,7 +11,7 @@ use std::{
     path::PathBuf,
 };
 
-const USAGE: &str = "memka index <dir> | --root DIR\nmemka add --text TEXT [--tag TAG]... [--source SOURCE] [--allow-secrets] [--root DIR]\nmemka search QUERY [--top-k N] [--budget-tokens N] [--half-life-days DAYS] [--project PROJECT] [--note-type TYPE] [--include-superseded] [--json] [--root DIR]\nmemka hint PROMPT|--stdin [--cwd DIR] [--budget-bytes N] [--root DIR]  (--stdin: JSON string per line, or null to refresh)\nmemka mcp [--root DIR]\nmemka serve --root DIR [--bind 127.0.0.1:8001]\nmemka --version | --notice | --help";
+const USAGE: &str = "memka index <dir> | --root DIR\nmemka add --text TEXT [--tag TAG]... [--source SOURCE] [--allow-secrets] [--root DIR]\nmemka search QUERY [--top-k N] [--budget-tokens N] [--half-life-days DAYS] [--project PROJECT] [--note-type TYPE] [--include-superseded] [--json] [--root DIR]\nmemka hint PROMPT|--stdin [--cwd DIR] [--budget-bytes N] [--root DIR]  (--stdin: JSON string per line, or null to refresh)\nmemka mcp [--root DIR]\nmemka serve --root DIR [--bind 127.0.0.1:8001]\nmemka install [--url http://127.0.0.1:8001/mcp] [--only claude,codex,cursor,agy,opencode] [--apply]\nmemka uninstall [--only claude,codex,cursor,agy,opencode] [--apply]\nmemka --version | --notice | --help";
 fn days(value: f64) -> Result<f64> {
     if value.is_finite() && value > 0. {
         Ok(value)
@@ -45,6 +46,9 @@ fn run() -> Result<()> {
     let mut cwd = std::env::current_dir().ok();
     let mut bytes = 600;
     let mut allow = false;
+    let mut url = String::from(install::DEFAULT_URL);
+    let mut only = vec![];
+    let mut apply = false;
     if cmd == "index" {
         let arg = args.next().ok_or("index needs a directory")?;
         root = Some(if arg == "--root" {
@@ -77,6 +81,9 @@ fn run() -> Result<()> {
             ("add", "--text") => text = Some(val()?),
             ("add", "--tag") => tags.push(val()?),
             ("add", "--source") => source = Some(val()?),
+            ("install", "--url") => url = val()?,
+            ("install" | "uninstall", "--only") => only.push(val()?),
+            ("install" | "uninstall", "--apply") => apply = true,
             _ => return Err(format!("unexpected argument {arg}\n{USAGE}").into()),
         }
     }
@@ -142,6 +149,20 @@ fn run() -> Result<()> {
         }
         "serve" => http::serve(&root, &bind)?,
         "mcp" => mcp::serve(&root)?,
+        "install" => install::run_cli(
+            install::Action::Install,
+            &url,
+            &only,
+            apply,
+            &mut io::stdout().lock(),
+        )?,
+        "uninstall" => install::run_cli(
+            install::Action::Uninstall,
+            &url,
+            &only,
+            apply,
+            &mut io::stdout().lock(),
+        )?,
         _ => return Err(USAGE.into()),
     }
     Ok(())

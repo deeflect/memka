@@ -156,7 +156,7 @@ fn cli_subcommands_help_and_hint_stdin_protocol() {
     let help = Command::new(bin).arg("--help").output().unwrap();
     assert!(help.status.success());
     let help_text = String::from_utf8(help.stdout).unwrap();
-    for needle in ["--version", "--notice", "--stdin"] {
+    for needle in ["--version", "--notice", "--stdin", "install", "uninstall"] {
         assert!(help_text.contains(needle), "missing {needle} in --help");
     }
 
@@ -226,4 +226,45 @@ fn cli_subcommands_help_and_hint_stdin_protocol() {
     assert!(ask(r#""titanium bearings""#).contains("Titanium bearings"));
     drop(hin);
     assert!(hint.0.wait().unwrap().success());
+
+    // CLI install / uninstall dry-run and --apply against isolated HOME
+    let fake_home = tempfile::tempdir().unwrap();
+    fs::write(fake_home.path().join(".claude.json"), "{}\n").unwrap();
+    let dry = Command::new(bin)
+        .arg("install")
+        .env("HOME", fake_home.path())
+        .output()
+        .unwrap();
+    assert!(dry.status.success());
+    assert!(String::from_utf8(dry.stdout).unwrap().contains("dry run"));
+    assert_eq!(
+        fs::read_to_string(fake_home.path().join(".claude.json")).unwrap(),
+        "{}\n"
+    );
+
+    let app = Command::new(bin)
+        .args(["install", "--only", "claude,cursor", "--apply"])
+        .env("HOME", fake_home.path())
+        .output()
+        .unwrap();
+    assert!(app.status.success());
+    let parsed: Value =
+        serde_json::from_str(&fs::read_to_string(fake_home.path().join(".claude.json")).unwrap())
+            .unwrap();
+    assert_eq!(
+        parsed["mcpServers"]["memka"]["url"],
+        "http://127.0.0.1:8001/mcp"
+    );
+    assert!(fake_home.path().join(".claude.json.memka.bak").exists());
+
+    let un = Command::new(bin)
+        .args(["uninstall", "--only", "claude", "--apply"])
+        .env("HOME", fake_home.path())
+        .output()
+        .unwrap();
+    assert!(un.status.success());
+    let parsed_un: Value =
+        serde_json::from_str(&fs::read_to_string(fake_home.path().join(".claude.json")).unwrap())
+            .unwrap();
+    assert_eq!(parsed_un["mcpServers"], json!({}));
 }

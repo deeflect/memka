@@ -31,6 +31,7 @@ impl Server {
             .arg(root.path())
             .env_remove("MEMKA_TOKEN")
             .env_remove("MEMKA_HTTP_TIMEOUT_MS")
+            .env_remove("MEMKA_REFRESH_SECS")
             .stderr(Stdio::piped());
         for (k, v) in vars {
             cmd.env(k, v);
@@ -131,7 +132,10 @@ struct Response {
 
 #[test]
 fn http_lifecycle_tools_and_external_refresh() {
+    #[cfg(target_os = "linux")]
     let server = Server::start();
+    #[cfg(not(target_os = "linux"))]
+    let server = Server::start_with_env(&[("MEMKA_REFRESH_SECS", "0")]);
     let health = || server.request("GET", "/healthz", "", "");
     let h = health();
     assert_eq!(h.status, 200);
@@ -198,7 +202,10 @@ fn http_lifecycle_tools_and_external_refresh() {
 
 #[test]
 fn moved_subtree_is_watched_for_later_edits() {
+    #[cfg(target_os = "linux")]
     let server = Server::start();
+    #[cfg(not(target_os = "linux"))]
+    let server = Server::start_with_env(&[("MEMKA_REFRESH_SECS", "0")]);
     let session = server.initialize();
     let root = server.root.path();
     let synced = root.join("incoming/nested");
@@ -437,4 +444,172 @@ fn bearer_token_guards_mcp_when_configured() {
             .unwrap();
         assert!(!out.status.success(), "expected startup failure for {k}={v}");
     }
+}
+
+#[test]
+fn hint_endpoint_matches_budget_cwd_fallback_and_guards() {
+    let server = Server::start();
+    let session = server.initialize();
+
+    // Empty vault -> empty hints string
+    let empty = server.request("POST", "/hint", "", &json!({"prompt":"rivets"}).to_string());
+    assert_eq!(empty.status, 200);
+    assert_eq!(empty.body, json!({"hints": ""}));
+
+    server.tool(
+        &session,
+        "mem_write",
+        json!({"path":"red/a.md","title":"Red","project":"red","content":"- [decision] Choose red rivets for hulls."}),
+    );
+    server.tool(
+        &session,
+        "mem_write",
+        json!({"path":"blue/b.md","title":"Blue","project":"blue","content":"- [gotcha] Choose blue rivets for wings."}),
+    );
+
+    // Match with project boost via cwd
+    let hit = server.request(
+        "POST",
+        "/hint",
+        "",
+        &json!({"prompt":"rivets","cwd":"/work/blue"}).to_string(),
+    );
+    assert_eq!(hit.status, 200);
+    let text = hit.body["hints"].as_str().unwrap();
+    assert!(text.starts_with("<memory-hints>\n[gotcha] Choose blue rivets for wings.\n"));
+    assert!(text.ends_with("\n</memory-hints>"));
+
+    // Plain-text fallback body (Content-Type: text/plain and omitted Content-Type)
+    let plain = server.raw(&format!(
+        "POST /hint HTTP/1.1\r\nHost: {}\r\nContent-Type: text/plain\r\nContent-Length: 6\r\n\r\nrivets",
+        server.addr
+    ));
+    assert_eq!(plain.status, 200);
+    assert!(
+        plain.body["hints"]
+            .as_str()
+            .unwrap()
+            .contains("<memory-hints>\n")
+    );
+    let bare = server.raw(&format!(
+        "POST /hint HTTP/1.1\r\nHost: {}\r\nContent-Length: 6\r\n\r\nrivets",
+        server.addr
+    ));
+    assert_eq!(bare.status, 200);
+    assert!(
+        bare.body["hints"]
+            .as_str()
+            .unwrap()
+            .contains("rivets")
+    );
+
+    // Empty/unmatched queries and tight budget_bytes limit
+    for unmatched in ["   ", "99999"] {
+        let miss = server.request(
+            "POST",
+            "/hint",
+            "",
+            &json!({"prompt": unmatched}).to_string(),
+        );
+        assert_eq!(miss.status, 200);
+        assert_eq!(miss.body, json!({"hints": ""}));
+    }
+
+    let tight = server.request(
+        "POST",
+        "/hint",
+        "",
+        &json!({"prompt":"rivets","budget_bytes":10}).to_string(),
+    );
+    assert_eq!(tight.status, 200);
+    assert_eq!(tight.body, json!({"hints": ""}));
+
+    let single = server.request(
+        "POST",
+        "/hint",
+        "",
+        &json!({"prompt":"rivets","cwd":"/work/blue","budget_bytes":45}).to_string(),
+    );
+    assert_eq!(single.status, 200);
+    assert_eq!(
+        single.body,
+        json!({"hints": "<memory-hints>\n[gotcha] Choose blue rivets for wings.\n</memory-hints>"})
+    );
+
+    // Method, Host, Origin, and malformed JSON guards
+    assert_eq!(server.request("GET", "/hint", "", "").status, 405);
+    assert_eq!(server.request("POST", "/hint", "", "{bad").status, 400);
+    assert_eq!(
+        server
+            .raw("POST /hint HTTP/1.1\r\nHost: evil.example\r\nContent-Length: 6\r\n\r\nrivets")
+            .status,
+        403
+    );
+    assert_eq!(
+        server
+            .raw(&format!(
+                "POST /hint HTTP/1.1\r\nHost: {}\r\nOrigin: https://evil.example\r\nContent-Length: 6\r\n\r\nrivets",
+                server.addr
+            ))
+            .status,
+        403
+    );
+
+    // Bearer MEMKA_TOKEN auth guard on /hint
+    let authed = Server::start_with_env(&[("MEMKA_TOKEN", "hint-secret-token")]);
+    assert_eq!(
+        authed
+            .request("POST", "/hint", "", &json!({"prompt":"rivets"}).to_string())
+            .status,
+        401
+    );
+    let body = json!({"prompt":"rivets"}).to_string();
+    let ok = authed.raw(&format!(
+        "POST /hint HTTP/1.1\r\nHost: {}\r\nAuthorization: Bearer hint-secret-token\r\nContent-Type: application/json\r\nContent-Length: {}\r\n\r\n{body}",
+        authed.addr,
+        body.len()
+    ));
+    assert_eq!(ok.status, 200);
+    assert_eq!(ok.body, json!({"hints": ""}));
+}
+
+#[cfg(not(target_os = "linux"))]
+#[test]
+fn refresh_ttl_caches_external_writes_and_invalidates_on_mutations() {
+    let server = Server::start();
+    let session = server.initialize();
+    let root = server.root.path();
+
+    // External write stays cached during the default 5s TTL window.
+    fs::write(
+        root.join("ext.md"),
+        "---\ntitle: Ext\n---\n- [decision] Keep tungsten.",
+    )
+    .unwrap();
+    assert_eq!(server.request("GET", "/healthz", "", "").body["notes"], 0);
+
+    // Local mem_write immediately invalidates and picks up both notes.
+    server.tool(
+        &session,
+        "mem_write",
+        json!({"path":"local.md","title":"Local","content":"- [decision] Keep vanadium."}),
+    );
+    assert_eq!(server.request("GET", "/healthz", "", "").body["notes"], 2);
+    let hint = server.request(
+        "POST",
+        "/hint",
+        "",
+        &json!({"prompt":"vanadium"}).to_string(),
+    );
+    assert!(hint.body["hints"].as_str().unwrap().contains("Keep vanadium."));
+
+    // Invalid MEMKA_REFRESH_SECS fails fast at startup.
+    let dir = tempfile::tempdir().unwrap();
+    let out = Command::new(env!("CARGO_BIN_EXE_memka"))
+        .args(["serve", "--bind", "127.0.0.1:0", "--root"])
+        .arg(dir.path())
+        .env("MEMKA_REFRESH_SECS", "not-an-int")
+        .output()
+        .unwrap();
+    assert!(!out.status.success());
 }

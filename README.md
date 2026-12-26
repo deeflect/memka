@@ -87,7 +87,7 @@ docker run -d --name memka --restart unless-stopped \
   ghcr.io/deeflect/memka:latest
 ```
 
-Streamable HTTP MCP listens at `http://127.0.0.1:8001/mcp` (`GET /healthz` returns live note count and version). The container runs as non-root UID `65532` by default; pass `--user "$(id -u):$(id -g)"` when bind-mounting a host-owned vault. Set `MEMKA_TOKEN=<secret>` to require `Authorization: Bearer <secret>` on `/mcp` (and optionally `MEMKA_HTTP_TIMEOUT_MS` in `1..=300000`, default `10000`). Bind to `127.0.0.1` behind Tailscale Serve or a private proxy for remote agents (if proxying to `127.0.0.1`, rewrite `Host` to `localhost` or `127.0.0.1:<port>`).
+Streamable HTTP MCP listens at `http://127.0.0.1:8001/mcp` (`GET /healthz` returns live note count and version; `POST /hint` returns prompt-scoped `<memory-hints>`). The container runs as non-root UID `65532` by default; pass `--user "$(id -u):$(id -g)"` when bind-mounting a host-owned vault. Set `MEMKA_TOKEN=<secret>` to require `Authorization: Bearer <secret>` on `/mcp` and `/hint` (and optionally `MEMKA_HTTP_TIMEOUT_MS` in `1..=300000`, default `10000`). Bind to `127.0.0.1` behind Tailscale Serve or a private proxy for remote agents (if proxying to `127.0.0.1`, rewrite `Host` to `localhost` or `127.0.0.1:<port>`).
 
 ---
 
@@ -116,7 +116,18 @@ command = "memka"
 args = ["mcp", "--root", "/absolute/path/to/notes"]
 ```
 
-**Streamable HTTP (remote / self-hosted):**
+**Streamable HTTP (local daemon / self-hosted):**
+
+Start `memka serve --root ~/notes` (default `127.0.0.1:8001`), then wire your installed coding harnesses (`claude`, `codex`, `cursor`, `agy`, `opencode`) in place:
+
+```sh
+memka install                 # dry-run preview across detected harnesses
+memka install --apply         # atomic update + first-touch <config>.memka.bak backup
+memka install --url http://127.0.0.1:8001/mcp --only claude,codex --apply
+memka uninstall --apply       # remove only the memka entry
+```
+
+`memka install` skips missing harness configs cleanly, refuses malformed JSON/TOML, preserves key order, comments, and file permissions, and writes entries like:
 
 ```json
 {
@@ -147,7 +158,7 @@ args = ["mcp", "--root", "/absolute/path/to/notes"]
 | **`mem_edit`** | Patch a note in place or delete it | `append`, `prepend`, `find_replace`, `replace_section`, `set_metadata`, `delete`; respects `locked` notes |
 | **`mem_context`** | Follow incoming & outgoing `[[wikilinks]]` | Up to 3 hops across wikilinks, typed relations, and relative links; also lists `projects` and `recent` |
 
-Full parameter schemas and CLI reference (`index`, `add`, `search`, `hint --stdin`, `mcp`, `serve`) are at **[memka.dev/docs/](https://memka.dev/docs/)**.
+Full parameter schemas and CLI reference (`index`, `add`, `search`, `hint --stdin`, `mcp`, `serve`, `install`, `uninstall`) are at **[memka.dev/docs/](https://memka.dev/docs/)**.
 
 ---
 
@@ -156,8 +167,8 @@ Full parameter schemas and CLI reference (`index`, `add`, `search`, `hint --stdi
 Memka indexes plain Markdown and resolves `[[wikilinks]]` into a one-hop graph. Search combines **512-bit POPCNT Hamming signatures**, **BM25+**, and **corpus-fitted SVD** for private project jargon, backed by a baked **4-bit English WordPiece lexicon** of 26,503 tokens. The result is local retrieval without a vector database, ONNX download, or API call. Both the CLI and MCP server live in the same executable.
 
 - **Formats:** Markdown with YAML frontmatter (indexed as one note document), plain Markdown split by headings, plain text/email paragraphs, and JSONL/NDJSON records (`{"id", "ts", "text", "tags"?, "source"?}` with unique IDs per file; `ts` accepts Unix seconds, RFC 3339, or `YYYY-MM-DD`). Allowed extensions: extensionless UTF-8, `.md`, `.markdown`, `.txt`, `.eml`, `.email`, `.briefing`, `.log`, `.jsonl`, `.ndjson`. Dotfiles, dot-directories, and symlinks are skipped.
-- **Freshness:** Verifies source mtimes/sizes/inodes on each operation (with `inotify` in `memka serve` on Linux local filesystems) and keeps an atomic snapshot plus append-only `added.jsonl` journal inside `.memka/`. Back up `.memka/added.jsonl` alongside your `.md` files if you use `memka add`.
-- **Hooks:** `memka hint --stdin --root DIR` keeps one snapshot resident and reads one JSON line per turn — a JSON string (`"your prompt"`) returns a JSON-encoded hint string in **0.22 ms p50**, and JSON `null` refreshes the store and replies `""`.
+- **Freshness:** Verifies source mtimes/sizes/inodes on each operation (`memka serve` uses `inotify` on Linux local filesystems and a short `MEMKA_REFRESH_SECS` TTL cache—default `5`s, `0` to disable—with immediate invalidation on local `mem_write`/`mem_edit`/`add` mutations on macOS and other platforms) and keeps an atomic snapshot plus append-only `added.jsonl` journal inside `.memka/`. Back up `.memka/added.jsonl` alongside your `.md` files if you use `memka add`.
+- **Hooks (`POST /hint` & `--stdin`):** `POST /hint` on `memka serve` accepts `{"prompt": "...", "cwd": "/optional/dir", "budget_bytes": 188}` (or a plain-text prompt body) under the same loopback `Host`/`Origin` and `MEMKA_TOKEN` `Bearer` guards as `/mcp`, returning `{"hints": "<memory-hints>\n...\n</memory-hints>"}` (or `{"hints": ""}` when nothing matches). For serverless setups, `memka hint --stdin --root DIR` keeps one snapshot resident and reads one JSON line per turn — a JSON string (`"your prompt"`) returns a JSON-encoded hint string in **0.22 ms p50**, and JSON `null` refreshes the store and replies `""`.
 
 ---
 
